@@ -1,0 +1,47 @@
+# The decision records of vtium-tools, kept by docs/scripts/adr.
+# vtium's own records use 1000-1599, so these start at 2000 and the two
+# never share a number.
+project_name: vtium-tools
+
+domains:
+  tools:
+    range: [2000, 2099]
+    name: Tools
+    description: What each tool does and how a person works it
+    folder: tools
+  project:
+    range: [2100, 2199]
+    name: Project
+    description: How the tools are named, built, tested and packaged
+    folder: project
+
+contract: adr/v1
+
+kinds:
+  decision:
+    verb: required
+    requires: [capability, basis, agent]
+    sections: [Summary]
+    edges: { supersedes: decision, amends: decision, extends: decision, basis: [decision, spec, evidence] }
+  spec:
+    verb: forbidden
+    requires: [capability]
+    edges: { supersedes: spec, decided_by: decision }
+  evidence:
+    verb: forbidden
+    requires: [capability]
+    edges: { supersedes: evidence }
+
+capabilities:
+  edit: Reading and editing markdown and plain text
+  command: The vt command, how it finds its tools, and how they are packaged
+  process: Conventions, documentation and the development process
+  adr: Decision records, their contract and the adr tool
+
+repository: github.com/vtium/vtium-tools
+
+defaults:
+  deciders: [aaronsb]
+  status: Draft
+
+viewer: cat {file}
