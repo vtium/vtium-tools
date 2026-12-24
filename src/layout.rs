@@ -12,8 +12,10 @@ use std::path::Path;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-/// The narrowest a table's column gets.
+/// The narrowest a table's column gets while the column of text has room.
 const COLUMN_MIN: usize = 4;
+/// The narrowest column of text that headings are large in.
+const LARGE_MIN: usize = 16;
 
 /// How far a paragraph's first line goes in, where the profile indents.
 const INDENT: usize = 2;
@@ -60,12 +62,16 @@ struct Layout<'a> {
     picture: Option<(String, usize)>,
     table: Option<Table>,
     at: usize,
+    /// The columns before the column of text.
+    margin: usize,
 }
 
 #[derive(Default)]
 struct Table {
     align: Vec<Alignment>,
     rows: Vec<Vec<Vec<Cell>>>,
+    /// Where each row begins in the file.
+    starts: Vec<usize>,
 }
 
 pub fn layout(source: &str, folder: &Path, room: Room, profile: &Profile, theme: Theme) -> Page {
@@ -84,7 +90,9 @@ pub fn layout(source: &str, folder: &Path, room: Room, profile: &Profile, theme:
         picture: None,
         table: None,
         at: 0,
+        margin: 0,
     };
+    l.margin = l.margin_beside(l.column());
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
@@ -117,17 +125,18 @@ impl Layout<'_> {
                 };
                 // The range holds the backticks too.
                 let fence = (range.len().saturating_sub(text.len())) / 2;
-                self.write(&text, style, range.start + fence);
+                self.write_fixed(&text, style, range.start + fence);
             }
             Event::SoftBreak => self.write(" ", self.style(), range.start),
             Event::HardBreak => self.write("\n", self.style(), range.start),
             Event::Rule => {
+                self.flush();
                 self.gap();
                 self.line("", range.start);
             }
             Event::TaskListMarker(done) => {
                 let mark = if done { "[x] " } else { "[ ] " };
-                self.write(
+                self.write_fixed(
                     mark,
                     Style {
                         color: self.theme.mark,
@@ -183,7 +192,8 @@ impl Layout<'_> {
                         color,
                         ..Style::default()
                     };
-                    let cells = self.make(title, style, self.at);
+                    let mut cells = self.make(title, style, self.at);
+                    cells.truncate(self.width());
                     self.emit(Kind::Line, cells);
                 }
                 self.fresh = true;
@@ -195,17 +205,19 @@ impl Layout<'_> {
                     CodeBlockKind::Fenced(language) => language,
                     CodeBlockKind::Indented => "".into(),
                 };
+                let language = language.lines().next().unwrap_or("");
                 if self.profile.code_box {
-                    self.line(&language, self.at);
+                    self.line(language, self.at);
                 } else if !language.is_empty() {
-                    let cells = self.make(
-                        &language,
+                    let mut cells = self.make(
+                        language,
                         Style {
                             dim: true,
                             ..Style::default()
                         },
                         self.at,
                     );
+                    cells.truncate(self.width() / 2);
                     self.emit(Kind::Line, cells);
                 }
                 self.styles.push(Style {
@@ -246,12 +258,13 @@ impl Layout<'_> {
                 self.gap();
                 self.table = Some(Table {
                     align,
-                    rows: Vec::new(),
+                    ..Table::default()
                 });
             }
             Tag::TableHead | Tag::TableRow => {
                 if let Some(table) = &mut self.table {
                     table.rows.push(Vec::new());
+                    table.starts.push(self.at);
                 }
             }
             Tag::Emphasis => self.styles.push(Style {
@@ -354,6 +367,13 @@ impl Layout<'_> {
         self.inline.extend(cells);
     }
 
+    /// Writes text whose blanks keep their width in a justified line.
+    fn write_fixed(&mut self, text: &str, style: Style, source: usize) {
+        let mut cells = self.make(text, style, source);
+        cells.iter_mut().for_each(|c| c.fixed = true);
+        self.inline.extend(cells);
+    }
+
     /// The cells of `text`. A newline stays, with no width, for the caller
     /// to break at. Any other control character would reach the terminal as
     /// a command, so it is shown as a mark.
@@ -381,7 +401,17 @@ impl Layout<'_> {
     /// The columns left for text inside the open containers.
     fn width(&self) -> usize {
         let used: usize = self.prefixes.iter().map(|p| p.rest.width()).sum();
-        self.column().saturating_sub(used).max(8)
+        (self.column() - used.min(self.column() / 2)).max(1)
+    }
+
+    /// The columns before text `width` wide, where the profile centers it.
+    /// They are even, because a double-size line starts at an even column.
+    fn margin_beside(&self, width: usize) -> usize {
+        if self.profile.center {
+            self.room.cols.saturating_sub(width) / 4 * 2
+        } else {
+            0
+        }
     }
 
     /// The columns the whole text takes.
@@ -444,14 +474,14 @@ impl Layout<'_> {
             let style = prefix.style;
             row.extend(self.make(&text, style, source));
         }
+        // Deep in containers the text keeps half of the column, and the
+        // innermost marks stay.
+        let mut used: usize = row.iter().map(|c| usize::from(c.width)).sum();
+        while used > self.column() / 2 {
+            used -= usize::from(row.remove(0).width);
+        }
         row.extend(cells);
-        let margin = if self.profile.center {
-            // Even, because a double-size line starts at an even column.
-            (self.room.cols - self.column()) / 4 * 2
-        } else {
-            0
-        };
-        self.page.push(kind, margin + shift, row, source);
+        self.page.push(kind, self.margin + shift, row, source);
     }
 
     /// Ends the paragraph being read.
@@ -493,10 +523,12 @@ impl Layout<'_> {
                     .rposition(space)
                     .filter(|&n| n > 0)
                     .unwrap_or(fits.max(1));
+                let end = rest[..cut].iter().rposition(|c| !space(c));
+                let line = &rest[..end.map_or(0, |n| n + 1)];
                 lines.push(if justify {
-                    self.spread(&rest[..cut], width)
+                    self.spread(line, width)
                 } else {
-                    rest[..cut].to_vec()
+                    line.to_vec()
                 });
                 let blanks = rest[cut..].iter().take_while(|c| space(c)).count();
                 rest = &rest[cut + blanks..];
@@ -508,16 +540,20 @@ impl Layout<'_> {
     /// Widens the blanks between words until the line is `width` wide. A
     /// line with so few blanks that they would become holes stays as it is.
     fn spread(&self, line: &[Cell], width: usize) -> Vec<Cell> {
+        let blank = |c: &Cell| !c.fixed && self.page.str(c) == " ";
+        // Two blanks after a full stop count as one.
+        let mut line = line.to_vec();
+        line.dedup_by(|next, before| blank(next) && blank(before));
         let used: usize = line.iter().map(|c| usize::from(c.width)).sum();
-        let blanks = line.iter().filter(|c| self.page.str(c) == " ").count();
+        let blanks = line.iter().filter(|c| blank(c)).count();
         let free = width.saturating_sub(used);
         if free > blanks * 2 {
-            return line.to_vec();
+            return line;
         }
         let (mut out, mut seen) = (Vec::with_capacity(width), 0);
-        for &cell in line {
+        for cell in line {
             out.push(cell);
-            if self.page.str(&cell) == " " {
+            if blank(&cell) {
                 // Shares that add up to `free`, spread evenly from the middle.
                 let share = |n: usize| (free * n + blanks / 2) / blanks;
                 let more = share(seen + 1) - share(seen);
@@ -538,7 +574,7 @@ impl Layout<'_> {
         };
         // A double-size line stretches its prefix too, so a heading inside
         // a list or a quotation stays small.
-        let kind = if self.prefixes.is_empty() {
+        let kind = if self.prefixes.is_empty() && self.column() >= LARGE_MIN {
             kind
         } else {
             Kind::Line
@@ -567,10 +603,10 @@ impl Layout<'_> {
 
     fn code(&mut self) {
         let mut cells = std::mem::take(&mut self.inline);
+        let end = cells.last().map_or(self.at, |c| c.source as usize);
         if cells.last().is_some_and(|c| self.page.str(c) == "\n") {
             cells.pop();
         }
-        let end = cells.last().map_or(self.at, |c| c.source as usize);
         let boxed = self.profile.code_box;
         if !boxed {
             self.prefixes.push(Prefix {
@@ -583,23 +619,23 @@ impl Layout<'_> {
             });
         }
         let width = self.width();
-        let lines: Vec<Vec<Cell>> = cells
-            .split(|c| self.page.str(c) == "\n")
-            .map(<[Cell]>::to_vec)
-            .collect();
-        for line in lines {
-            // Code breaks anywhere, and keeps every blank.
-            let (mut row, mut used) = (Vec::new(), 0);
-            for cell in line {
-                if used + usize::from(cell.width) > width {
-                    self.emit(Kind::Line, std::mem::take(&mut row));
-                    used = 0;
-                }
+        // Code breaks anywhere, and keeps every blank.
+        let (mut row, mut used) = (Vec::new(), 0);
+        for cell in cells {
+            let ends = self.page.str(&cell) == "\n";
+            let next = used + usize::from(cell.width);
+            if ends || (next > width && !row.is_empty()) {
+                self.at = cell.source as usize;
+                self.emit(Kind::Line, std::mem::take(&mut row));
+                used = 0;
+            }
+            if !ends {
                 used += usize::from(cell.width);
                 row.push(cell);
             }
-            self.emit(Kind::Line, row);
         }
+        self.at = end;
+        self.emit(Kind::Line, row);
         if boxed {
             self.line("", end);
         } else {
@@ -682,18 +718,26 @@ impl Layout<'_> {
                     .max(1)
             })
             .collect();
-        let room = self.width().saturating_sub(3 * (columns - 1));
-        while widths.iter().sum::<usize>() > room {
-            match widths.iter_mut().max() {
-                Some(w) if *w > COLUMN_MIN => *w -= 1,
-                _ => break,
+        let lines = 3 * (columns - 1);
+        let marks = self.column() - self.width();
+        // First into the column of text, and then onto the screen.
+        for (room, least) in [(self.width(), COLUMN_MIN), (self.room.cols - marks, 1)] {
+            while widths.iter().sum::<usize>() + lines > room {
+                match widths.iter_mut().max() {
+                    Some(w) if *w > least => *w -= 1,
+                    _ => break,
+                }
             }
         }
+        let wide = widths.iter().sum::<usize>() + lines + marks;
+        let margin = self.margin;
+        self.margin = margin.min(self.margin_beside(wide));
         let dim = Style {
             dim: true,
             ..Style::default()
         };
         for (number, row) in table.rows.iter().enumerate() {
+            self.at = table.starts[number];
             let cells: Vec<Vec<Vec<Cell>>> = (0..columns)
                 .map(|i| self.wrap(row.get(i).map_or(&[], Vec::as_slice), widths[i], false))
                 .collect();
@@ -731,6 +775,7 @@ impl Layout<'_> {
                 self.emit(Kind::Line, cells);
             }
         }
+        self.margin = margin;
         self.fresh = false;
     }
 }

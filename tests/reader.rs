@@ -3,8 +3,10 @@
 use std::path::Path;
 use vtium_term::{Glyph, LineSize, Terminal};
 use vtium_tools::app::{App, Look, Size};
-use vtium_tools::conf::Problem;
+use vtium_tools::conf::{self, Problem};
 use vtium_tools::keys::{self, Key};
+use vtium_tools::layout::{Room, layout};
+use vtium_tools::page::Kind;
 use vtium_tools::profile::Profiles;
 use vtium_tools::terminal::{Abilities, Headings, abilities};
 use vtium_tools::theme::Theme;
@@ -507,4 +509,190 @@ fn a_large_heading_starts_where_the_text_does() {
         (r.row(0), r.row(3)),
         ("    Glass".into(), "        Sand.".into())
     );
+}
+
+impl Reader {
+    /// The first of the file's lines that the bar says is on the screen.
+    fn first_line(&self) -> usize {
+        let bar = self.row(ROWS - 1);
+        let words = bar.split("Lines ").nth(1).unwrap();
+        words.split(' ').next().unwrap().parse().unwrap()
+    }
+}
+
+#[test]
+fn searching_an_empty_page_finds_nothing() {
+    for source in ["", "---\na: b\n---\n", "<!-- a -->\n"] {
+        let mut r = Reader::new(source, Headings::Dec);
+        r.keys("/x\r");
+        assert!(r.row(ROWS - 1).starts_with(" Not found"), "{source:?}");
+    }
+}
+
+#[test]
+fn blank_lines_of_code_and_table_rows_keep_their_place_in_the_file() {
+    let code: String = (3..60)
+        .map(|n| {
+            if n % 5 == 0 {
+                "\n".into()
+            } else {
+                format!("line {n}\n")
+            }
+        })
+        .collect();
+    let mut r = Reader::new(&format!("a\n```\n{code}```\n"), Headings::Dec);
+    r.keys(&"j".repeat(39));
+    assert_eq!((r.row(0).as_str(), r.first_line()), ("▏", 40));
+    r.keys(":profile book\r");
+    assert_eq!((r.row(0).as_str(), r.first_line()), ("", 40));
+
+    let rows: String = (3..60).map(|n| format!("| {n} | b |\n")).collect();
+    let mut r = Reader::new(
+        &format!("| a long name | b |\n|--:|---|\n{rows}"),
+        Headings::Dec,
+    );
+    r.keys(&"j".repeat(30));
+    assert_eq!((r.row(0).trim_start(), r.first_line()), ("31 │ b", 31));
+}
+
+#[test]
+fn changing_the_look_back_and_forth_does_not_move_the_page() {
+    let text: Vec<_> = (0..400).map(|n| format!("w{n}")).collect();
+    let mut r = Reader::profile(&text.join(" "), NARROW);
+    r.keys(":profile plain\r");
+    r.keys("jjjjjjjjj");
+    let top = r.row(0);
+    for _ in 0..10 {
+        r.keys(":profile mine\r:profile plain\r");
+    }
+    assert_eq!(r.row(0), top);
+    // Scrolling sets a new place.
+    r.keys("j");
+    let top = r.row(0);
+    r.keys(":profile mine\r:profile plain\r");
+    assert_eq!(r.row(0), top);
+}
+
+#[test]
+fn justifying_leaves_code_and_task_boxes_alone() {
+    let r = Reader::profile("- [ ] Order cobalt and gold for colors\n", NARROW);
+    assert_eq!(r.row(0).trim_start(), "• [ ] Order   cobalt");
+    let r = Reader::profile("Run `git add -p` now and then again\n", NARROW);
+    assert_eq!(r.row(0).trim_start(), "Run  git add -p  now");
+}
+
+#[test]
+fn two_blanks_after_a_full_stop_count_as_one_in_a_justified_line() {
+    // The line breaks at the first of two blanks, and at the second.
+    for source in [
+        "Sand is.  Hot soda.  It cools.\n",
+        "Sand is.  Hot sodas.  It cools.\n",
+    ] {
+        let r = Reader::profile(source, NARROW);
+        let line = r.row(0);
+        assert_eq!(line.chars().count(), 30, "{line:?}");
+        assert!(!line.trim_start().contains("   "), "{line:?}");
+    }
+}
+
+#[test]
+fn a_code_blocks_language_stays_on_one_row() {
+    for conf in ["", NARROW] {
+        let r = Reader::profile("```a&#10;b\nx\n```\n", conf);
+        assert!(!r.row(0).contains('b') && r.row(0).contains('a'));
+        assert!(r.row(1).ends_with('x'), "{:?}", r.rows());
+    }
+}
+
+#[test]
+fn an_item_that_holds_a_line_shows_its_text_first() {
+    let r = Reader::new("- a\n\n  ***\n", Headings::Dec);
+    assert_eq!(r.row(0), "• a");
+    let r = Reader::new("- a\n  ***\n", Headings::Dec);
+    assert_eq!(r.row(0), "• a");
+}
+
+#[test]
+fn every_row_fits_the_screen_and_follows_the_file() {
+    let page = "# Glass and sand\n\nSand, soda and `lime  melt` into glass.\n\nMore.\n\n\
+        > [!IMPORTANT]\n> Hot.\n\n### Colors\n\n- a\n  - b\n    - c\n      - deep in the list\n\
+        \n10. ten\n\n```a-long-language\n0123456789\n\nx\n```\n\n***\n";
+    let table = "| Metal name | Color |\n|--:|---|\n| Cobalt oxide | Blue |\n| a | b |\n";
+    let conf = "profile = mine\n[profile mine]\nbase = book\nwidth = 20\n";
+    let mut profiles = Profiles::read(conf, &mut Vec::new());
+    for (source, least) in [(page.to_string(), 1), (format!("{page}\n{table}"), 5)] {
+        for name in ["plain", "book", "notes", "mine"] {
+            assert!(profiles.choose(name));
+            for cols in least..130 {
+                let room = Room {
+                    cols,
+                    rows: 24,
+                    cell: (8, 16),
+                    tall: true,
+                    wide: true,
+                    pictures: false,
+                };
+                let p = layout(
+                    &source,
+                    Path::new(""),
+                    room,
+                    profiles.current(),
+                    Theme::default(),
+                );
+                let mut last = 0;
+                for row in &p.rows {
+                    let scale = if row.kind == Kind::Line { 1 } else { 2 };
+                    let text: usize = p.cells(row).iter().map(|c| usize::from(c.width)).sum();
+                    let end = row.left + text * scale;
+                    assert!(
+                        end <= cols,
+                        "{name} {cols}: {:?} ends at {end}",
+                        p.text(row)
+                    );
+                    assert!(row.source >= last, "{name} {cols}: {:?}", p.text(row));
+                    last = row.source;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_message_on_the_way_out_cannot_send_the_terminal_commands() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("config");
+    std::fs::create_dir_all(folder.join("vt")).unwrap();
+    std::fs::write(folder.join("vt/edit.conf"), "[profile \x1b]0;x\x07t]\n").unwrap();
+    std::fs::write(folder.join("a.md"), "a\n").unwrap();
+    let ran = std::process::Command::new(env!("CARGO_BIN_EXE_vtium-tools"))
+        .args(["edit", "--profile", "lamp"])
+        .arg(folder.join("a.md"))
+        .env("XDG_CONFIG_HOME", &folder)
+        .output()
+        .unwrap();
+    let said = String::from_utf8(ran.stderr).unwrap();
+    assert!(said.contains("no profile is called lamp"), "{said:?}");
+    assert!(!said.trim_end().contains(char::is_control), "{said:?}");
+}
+
+#[test]
+fn a_table_wider_than_the_column_gives_up_the_margin() {
+    let row = "| abcdef | abcdef | abcdef | abcdef | abcdef | abcdef |\n";
+    let source = format!("{row}|---|---|---|---|---|---|\n{row}\nSand.\n");
+    let r = Reader::profile(&source, NARROW);
+    // Six columns of four, with lines between them, take 39 of 40 columns.
+    assert_eq!(r.row(0), "abcd │ abcd │ abcd │ abcd │ abcd │ abcd");
+    assert_eq!(r.row(6), "          Sand.");
+}
+
+#[test]
+fn a_configuration_file_is_read_whole_or_not_at_all() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("large.conf");
+    std::fs::write(&path, "#".repeat(64 << 10)).unwrap();
+    assert_eq!(conf::read(&path).unwrap().len(), 64 << 10);
+    std::fs::write(&path, "#".repeat((64 << 10) + 1)).unwrap();
+    let error = conf::read(&path).unwrap_err().to_string();
+    assert_eq!(error, "larger than 64 KiB");
+    std::fs::write(&path, b"a = \xff\n").unwrap();
+    let error = conf::read(&path).unwrap_err().to_string();
+    assert_eq!(error, "not UTF-8 text");
 }

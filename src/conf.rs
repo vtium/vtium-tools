@@ -7,10 +7,10 @@
 //! mistake in it, never keeps a tool from starting.
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// The most of a configuration file that a tool reads.
-const FILE_MAX: u64 = 1 << 20;
+/// The largest configuration file that a tool reads.
+const FILE_MAX: u64 = 64 << 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -86,23 +86,30 @@ pub fn load(name: &str, problems: &mut Vec<Problem>) -> String {
     let Some(path) = folder().map(|f| f.join(name)) else {
         return String::new();
     };
-    let mut text = String::new();
-    let read = std::fs::metadata(&path).and_then(|m| {
-        if !m.is_file() {
-            return Err(std::io::Error::other("not a regular file"));
-        }
-        std::fs::File::open(&path)?
-            .take(FILE_MAX)
-            .read_to_string(&mut text)
-    });
-    match read {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            problems.push(Problem {
-                line: 0,
-                what: format!("cannot read it: {e}"),
-            });
+    match read(&path) {
+        Ok(text) => text,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                let what = format!("cannot read it: {e}");
+                problems.push(Problem { line: 0, what });
+            }
             String::new()
         }
-        _ => text,
     }
+}
+
+/// The text of a configuration file, whole or not at all.
+pub fn read(path: &Path) -> std::io::Result<String> {
+    let wrong = |what| Err(std::io::Error::other(what));
+    if !std::fs::metadata(path)?.is_file() {
+        return wrong("not a regular file");
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(FILE_MAX + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > FILE_MAX {
+        return wrong("larger than 64 KiB");
+    }
+    String::from_utf8(bytes).or_else(|_| wrong("not UTF-8 text"))
 }

@@ -32,6 +32,8 @@ pub struct Cell {
     len: u16,
     pub width: u8,
     pub style: Style,
+    /// A blank that justifying leaves alone, as in code.
+    pub fixed: bool,
     /// The byte of the file this came from.
     pub source: u32,
 }
@@ -117,15 +119,17 @@ impl Page {
             .get(line.saturating_sub(1))
             .copied()
             .unwrap_or(u32::MAX);
-        self.row_of(start)
+        let row = self.rows.partition_point(|r| r.source < start);
+        row.min(self.rows.len().saturating_sub(1))
     }
 
-    /// The first row at or after the byte `source`, or the last row.
+    /// The row that holds the byte `source`, or the first of them.
     pub fn row_of(&self, source: u32) -> usize {
-        self.rows
-            .iter()
-            .position(|r| r.source >= source)
-            .unwrap_or(self.rows.len().saturating_sub(1))
+        let after = self.rows.partition_point(|r| r.source <= source);
+        let Some(row) = after.checked_sub(1).and_then(|n| self.rows.get(n)) else {
+            return 0;
+        };
+        self.rows.partition_point(|r| r.source < row.source)
     }
 
     pub fn cells(&self, row: &Row) -> &[Cell] {
@@ -149,6 +153,7 @@ impl Page {
             len: cluster.len() as u16,
             width,
             style,
+            fixed: false,
             source: source as u32,
         }
     }
@@ -161,6 +166,7 @@ impl Page {
             len: 0,
             width: 1,
             style,
+            fixed: true,
             source,
         }
     }
@@ -172,6 +178,8 @@ impl Page {
         cells: impl IntoIterator<Item = Cell>,
         source: usize,
     ) {
+        // The rows follow the file, so a place in it is found by halving.
+        let source = self.rows.last().map_or(0, |r| r.source).max(source as u32);
         let start = self.cells.len() as u32;
         self.cells.extend(cells);
         self.rows.push(Row {
@@ -179,7 +187,7 @@ impl Page {
             left,
             start,
             end: self.cells.len() as u32,
-            source: source as u32,
+            source,
         });
     }
 

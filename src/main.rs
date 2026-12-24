@@ -38,7 +38,7 @@ fn main() -> ExitCode {
         ["edit", _] | ["edit", "--profile", _, _] => {
             let profile = (words.len() > 2).then(|| words[2]);
             if let Err(error) = edit(Path::new(&args[args.len() - 1]), profile) {
-                eprintln!("vt edit: {error}");
+                eprintln!("vt edit: {}", terminal::clean(&error.to_string()));
                 return ExitCode::FAILURE;
             }
         }

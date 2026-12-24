@@ -4,7 +4,7 @@ use crate::keys::Key;
 use crate::layout::{Room, layout};
 use crate::page::{Kind, Page, Style};
 use crate::profile::Profiles;
-use crate::terminal::{Abilities, Headings};
+use crate::terminal::{Abilities, Headings, clean};
 use crate::theme::Theme;
 use base64::Engine;
 use std::fmt::Write as _;
@@ -39,6 +39,12 @@ struct Document {
     folder: PathBuf,
     page: Page,
     top: usize,
+    /// The byte of the file that the reader is at, and the row that the
+    /// last layout put it on. While `top` is still that row, a new layout
+    /// starts from the same byte, so changing the look back and forth
+    /// never moves the page.
+    place: u32,
+    laid: usize,
     /// For each picture, whether the terminal has it yet.
     sent: Vec<bool>,
 }
@@ -79,13 +85,12 @@ impl App {
                 folder: folder.into(),
                 page: Page::default(),
                 top: 0,
+                place: 0,
+                laid: 0,
                 sent: Vec::new(),
             },
             under: None,
-            name: name
-                .chars()
-                .map(|c| if c.is_control() { '?' } else { c })
-                .collect(),
+            name: clean(&name),
             size,
             abilities,
             look,
@@ -103,10 +108,7 @@ impl App {
 
     /// Shows `message` on the last row until the next key.
     pub fn say(&mut self, message: &str) {
-        self.message = message
-            .chars()
-            .map(|c| if c.is_control() { '?' } else { c })
-            .collect();
+        self.message = clean(message);
     }
 
     /// Lays the document out again for the screen, and keeps the reader's
@@ -121,7 +123,11 @@ impl App {
             pictures: self.abilities.pictures,
         };
         let document = &mut self.document;
-        let place = document.page.rows.get(document.top).map(|r| r.source);
+        if document.top != document.laid
+            && let Some(row) = document.page.rows.get(document.top)
+        {
+            document.place = row.source;
+        }
         document.page = layout(
             &document.source,
             &document.folder,
@@ -130,8 +136,9 @@ impl App {
             self.look.theme,
         );
         document.sent = vec![false; document.page.pictures.len()];
-        document.top = place.map_or(0, |source| document.page.row_of(source));
+        document.top = document.page.row_of(document.place);
         self.clamp();
+        self.document.laid = self.document.top;
     }
 
     pub fn resize(&mut self, size: Size) {
@@ -270,6 +277,8 @@ impl App {
             folder: PathBuf::new(),
             page: Page::default(),
             top: 0,
+            place: 0,
+            laid: 0,
             sent: Vec::new(),
         };
         self.under = Some(std::mem::replace(&mut self.document, document));
@@ -307,6 +316,7 @@ impl App {
         let Document { page, top, .. } = &self.document;
         let (top, count) = (*top, page.rows.len());
         let found = (usize::from(!here)..=count)
+            .filter(|_| count > 0)
             .map(|n| {
                 if forward {
                     (top + n) % count
