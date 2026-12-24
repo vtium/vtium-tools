@@ -36,14 +36,19 @@ impl Default for Theme {
     }
 }
 
-const NAMES: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
+const NAMES: [&str; 8] = [
+    "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+];
 
 fn color(name: &str) -> Option<u8> {
     let (name, base) = name.strip_prefix("bright-").map_or((name, 30), |n| (n, 90));
     if name == "default" && base == 30 {
         return Some(0);
     }
-    NAMES.iter().position(|n| *n == name).map(|n| base + n as u8)
+    NAMES
+        .iter()
+        .position(|n| *n == name)
+        .map(|n| base + n as u8)
 }
 
 impl Theme {
@@ -52,7 +57,10 @@ impl Theme {
         for section in conf::parse(text, problems) {
             if !section.kind.is_empty() {
                 let what = format!("no section is called {}", section.kind);
-                problems.push(Problem { line: section.line, what });
+                problems.push(Problem {
+                    line: section.line,
+                    what,
+                });
                 continue;
             }
             for entry in section.entries {

@@ -55,6 +55,8 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug)]
 pub struct Row {
     pub kind: Kind,
+    /// The columns of the screen left empty before the row.
+    pub left: usize,
     start: u32,
     end: u32,
     /// The byte of the file where the row begins.
@@ -151,11 +153,30 @@ impl Page {
         }
     }
 
-    pub fn push(&mut self, kind: Kind, cells: impl IntoIterator<Item = Cell>, source: usize) {
+    /// Makes a blank that only the layout put there, so it has no text for
+    /// a search to trip over.
+    pub fn pad(style: Style, source: u32) -> Cell {
+        Cell {
+            text: 0,
+            len: 0,
+            width: 1,
+            style,
+            source,
+        }
+    }
+
+    pub fn push(
+        &mut self,
+        kind: Kind,
+        left: usize,
+        cells: impl IntoIterator<Item = Cell>,
+        source: usize,
+    ) {
         let start = self.cells.len() as u32;
         self.cells.extend(cells);
         self.rows.push(Row {
             kind,
+            left,
             start,
             end: self.cells.len() as u32,
             source: source as u32,

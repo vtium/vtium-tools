@@ -50,10 +50,21 @@ pub fn parse(text: &str, problems: &mut Vec<Problem>) -> Vec<Section> {
             let (kind, name) = head.trim().split_once(' ').unwrap_or((head.trim(), ""));
             sections.push(section(line, kind, name.trim()));
         } else if let Some((key, value)) = text.split_once('=') {
-            let entry = Entry { line, key: key.trim().into(), value: value.trim().into() };
-            sections.last_mut().expect("one is always there").entries.push(entry);
+            let entry = Entry {
+                line,
+                key: key.trim().into(),
+                value: value.trim().into(),
+            };
+            sections
+                .last_mut()
+                .expect("one is always there")
+                .entries
+                .push(entry);
         } else {
-            problems.push(Problem { line, what: "expected key = value".into() });
+            problems.push(Problem {
+                line,
+                what: "expected key = value".into(),
+            });
         }
     }
     sections
@@ -61,24 +72,35 @@ pub fn parse(text: &str, problems: &mut Vec<Problem>) -> Vec<Section> {
 
 /// The person's folder for the tools' files.
 fn folder() -> Option<PathBuf> {
-    let absolute = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
     let config = absolute("XDG_CONFIG_HOME").or_else(|| Some(absolute("HOME")?.join(".config")));
     Some(config?.join("vt"))
 }
 
 /// The text of the person's file `name`, or nothing where there is none.
 pub fn load(name: &str, problems: &mut Vec<Problem>) -> String {
-    let Some(path) = folder().map(|f| f.join(name)) else { return String::new() };
+    let Some(path) = folder().map(|f| f.join(name)) else {
+        return String::new();
+    };
     let mut text = String::new();
     let read = std::fs::metadata(&path).and_then(|m| {
         if !m.is_file() {
             return Err(std::io::Error::other("not a regular file"));
         }
-        std::fs::File::open(&path)?.take(FILE_MAX).read_to_string(&mut text)
+        std::fs::File::open(&path)?
+            .take(FILE_MAX)
+            .read_to_string(&mut text)
     });
     match read {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            problems.push(Problem { line: 0, what: format!("cannot read it: {e}") });
+            problems.push(Problem {
+                line: 0,
+                what: format!("cannot read it: {e}"),
+            });
             String::new()
         }
         _ => text,

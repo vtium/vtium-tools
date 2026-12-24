@@ -2,9 +2,12 @@
 
 use std::path::Path;
 use vtium_term::{Glyph, LineSize, Terminal};
-use vtium_tools::app::{App, Size};
+use vtium_tools::app::{App, Look, Size};
+use vtium_tools::conf::Problem;
 use vtium_tools::keys::{self, Key};
+use vtium_tools::profile::Profiles;
 use vtium_tools::terminal::{Abilities, Headings, abilities};
+use vtium_tools::theme::Theme;
 
 const COLS: usize = 40;
 const ROWS: usize = 8;
@@ -27,12 +30,32 @@ impl Reader {
     }
 
     fn with(source: &str, folder: &Path, abilities: Abilities) -> Reader {
+        Reader::look(source, folder, abilities, Look::default())
+    }
+
+    /// A page in the profile that `conf` describes, on a vtium console.
+    fn profile(source: &str, conf: &str) -> Reader {
+        let mut problems = Vec::new();
+        let look = Look {
+            profiles: Profiles::read(conf, &mut problems),
+            ..Look::default()
+        };
+        assert_eq!(problems, []);
+        let abilities = Abilities {
+            headings: Headings::Dec,
+            pictures: true,
+        };
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        Reader::look(source, folder, abilities, look)
+    }
+
+    fn look(source: &str, folder: &Path, abilities: Abilities, look: Look) -> Reader {
         let size = Size {
             cols: COLS,
             rows: ROWS,
             cell: (10, 20),
         };
-        let app = App::new("a.md".into(), source.into(), folder, size, abilities);
+        let app = App::new("a.md".into(), source.into(), folder, size, abilities, look);
         let mut reader = Reader {
             app,
             screen: Terminal::new(COLS, ROWS, 0),
@@ -319,4 +342,157 @@ fn a_key_split_across_reads_waits_for_its_end() {
     let mut e = "é".as_bytes().to_vec();
     assert_eq!(keys::take(&mut e, false), Some(Key::Char('é')));
     assert!(e.is_empty());
+}
+
+const NARROW: &str = "profile = mine\n[profile mine]\nbase = book\nwidth = 20\n";
+
+#[test]
+fn a_book_page_is_a_justified_column_in_the_middle() {
+    let source = "Sand, soda and lime melt into glass.\n\nIt cools slowly.\n";
+    let r = Reader::profile(source, NARROW);
+    // 10 columns stay empty on each side. The lines that go on fill the
+    // column, the last one does not, and an indent starts the next
+    // paragraph.
+    assert_eq!(
+        r.rows()[..4],
+        [
+            "          Sand, soda  and lime",
+            "          melt into glass.",
+            "            It cools slowly.",
+            "",
+        ]
+    );
+}
+
+#[test]
+fn a_centered_heading_is_in_the_middle_at_its_own_size() {
+    let r = Reader::profile("# Glass\n\nSand.\n", NARROW);
+    // A double-size row is 20 cells wide, so 5 letters start after 7.
+    assert_eq!(
+        (r.row(0), r.size(0)),
+        ("       Glass".into(), LineSize::DoubleHeightTop)
+    );
+    assert_eq!(r.row(1), "       Glass");
+    // The heading's line is as wide as the column.
+    assert_eq!(r.row(2), format!("{}{}", " ".repeat(10), "─".repeat(20)));
+}
+
+#[test]
+fn search_finds_words_that_justifying_moved_apart() {
+    let mut r = Reader::profile("one\n\nSand, soda and lime melt into glass.\n", NARROW);
+    r.keys("/soda and\r");
+    assert!(r.draw().contains("\x1b[0;7msoda   and"));
+}
+
+#[test]
+fn code_stands_between_two_lines_in_a_box() {
+    let r = Reader::profile("```sh\nmake  all\n```\n\nend\n", NARROW);
+    let inside = |y: usize| r.row(y).trim_start().to_string();
+    assert_eq!(inside(0), format!("─ sh {}", "─".repeat(15)));
+    assert_eq!(inside(1), "make  all");
+    assert_eq!(inside(2), "─".repeat(20));
+    // The bar counts lines of the file, so the box's end is the code's line.
+    assert_eq!(inside(4), "end");
+}
+
+#[test]
+fn each_depth_of_a_list_has_its_bullet_and_the_last_repeats() {
+    let conf = "profile = mine\n[profile mine]\nbullets = * +\n";
+    let r = Reader::profile("- a\n  - b\n    - c\n\n1. d\n", conf);
+    assert_eq!(r.rows()[..5], ["* a", "  + b", "    + c", "", "1. d"]);
+}
+
+#[test]
+fn a_callout_has_its_title_and_color() {
+    let source = "> [!WARNING]\n> Hot glass.\n\n> plain\n";
+    let mut r = Reader::new(source, Headings::Dec);
+    assert_eq!(r.rows()[..4], ["│ Warning", "│ Hot glass.", "", "│ plain"]);
+    let drawn = r.draw();
+    assert!(drawn.contains("\x1b[0;1;93mWarning"), "{drawn:?}");
+    // Its bar has the color too, and a plain quotation keeps its own.
+    assert_eq!(drawn.matches("\x1b[0;93m│ ").count(), 2, "{drawn:?}");
+    assert!(drawn.contains("\x1b[0;33m│ "), "{drawn:?}");
+}
+
+#[test]
+fn a_centered_picture_is_placed_in_the_middle() {
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend_from_slice(&100u32.to_be_bytes());
+    png.extend_from_slice(&40u32.to_be_bytes());
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::write(folder.join("middle.png"), png).unwrap();
+    // 100 pixels are 10 cells, in a column of 20 that starts after 10.
+    let mut r = Reader::profile("![](middle.png)\n", NARROW);
+    assert!(r.draw().contains("\x1b[1;16H\x1b_Ga=p"));
+}
+
+#[test]
+fn a_command_changes_the_profile_and_says_what_there_is() {
+    let mut r = Reader::new("Sand.\n\nSoda.\n", Headings::Dec);
+    assert_eq!(r.rows()[..3], ["Sand.", "", "Soda."]);
+    r.keys(":profile book\r");
+    assert_eq!(r.rows()[..3], ["Sand.", "  Soda.", ""]);
+    r.keys(":profile\r");
+    assert_eq!(r.row(ROWS - 1), " book is on, out of plain, book, notes");
+    r.keys(":profile lamp\r");
+    assert!(r.row(ROWS - 1).starts_with(" No profile is called lamp."));
+    assert_eq!(r.row(1), "  Soda.", "a wrong name changes nothing");
+    // The name has to stand alone.
+    r.keys(":profiles\r");
+    assert!(r.row(ROWS - 1).starts_with(" No command is called"));
+}
+
+#[test]
+fn a_file_cannot_choose_its_own_profile() {
+    let source = "---\nprofile: book\n---\n\nSand.\n\nSoda.\n";
+    let r = Reader::new(source, Headings::Dec);
+    assert_eq!(r.rows()[..3], ["Sand.", "", "Soda."]);
+}
+
+#[test]
+fn a_wrong_line_is_reported_and_the_others_count() {
+    let conf = "profile = mine\ncolour = red\n[profile mine]\nwidth = 5\nalign = justify\nnonsense\n[page x]\n";
+    let mut problems = Vec::new();
+    let profiles = Profiles::read(conf, &mut problems);
+    let current = profiles.current();
+    assert_eq!(
+        (current.name.as_str(), current.width, current.justify),
+        ("mine", 100, true)
+    );
+    problems.sort_by_key(|p| p.line);
+    let said: Vec<_> = problems.iter().map(|p| (p.line, p.what.as_str())).collect();
+    assert_eq!(
+        said,
+        [
+            (2, "no key is called colour"),
+            (4, "width cannot be 5"),
+            (6, "expected key = value"),
+            (7, "no section is called page"),
+        ]
+    );
+}
+
+#[test]
+fn the_theme_takes_the_terminals_colors_by_name() {
+    let mut problems = Vec::new();
+    let theme = Theme::read(
+        "heading = red\nlink = bright-blue\ncode = default\nmark = pink\n",
+        &mut problems,
+    );
+    assert_eq!((theme.heading, theme.link, theme.code), (31, 94, 0));
+    assert_eq!(theme.mark, Theme::default().mark);
+    assert_eq!(
+        problems,
+        [Problem {
+            line: 4,
+            what: "pink is not a color".into()
+        }]
+    );
+}
+
+#[test]
+fn a_message_cannot_send_the_terminal_commands() {
+    let mut r = Reader::new("a\n", Headings::Dec);
+    r.app.say("no key is called \x1b[2J");
+    assert!(!r.draw().contains("\x1b[2J"));
 }

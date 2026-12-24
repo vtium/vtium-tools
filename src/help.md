@@ -16,6 +16,8 @@
 | Command | What it does |
 |---|---|
 | `:120` | Go to line 120 of the file |
+| `:profile book` | Change how the page looks, to `plain`, `book`, `notes` or one of yours |
+| `:profile` | Say which profile is on |
 | `:bar` | Show or hide the bar at the bottom |
 | `:noh` | Stop marking what the search found |
 | `:q` | Quit |

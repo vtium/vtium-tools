@@ -11,13 +11,18 @@ use std::os::fd::AsFd;
 use std::path::Path;
 use std::process::ExitCode;
 use vtium_config_terminal::raw::{Raw, Timed, deadline};
-use vtium_tools::app::{App, Size};
+use vtium_tools::app::{App, Look, Size};
+use vtium_tools::conf::{self, Problem};
+use vtium_tools::profile::Profiles;
+use vtium_tools::theme::Theme;
 use vtium_tools::{keys, terminal};
 
 const TOOLS: &str = "\
 Usage: vt TOOL [ARGUMENT]...
 
-  vt edit FILE   read a markdown file, with large headings and pictures
+  vt edit [--profile NAME] FILE
+      read a markdown file, with large headings and pictures. A profile says
+      how the page looks: plain, book, notes, or one from ~/.config/vt/edit.conf.
 
 vt works in any terminal, and looks its best in vtium.";
 
@@ -30,8 +35,9 @@ fn main() -> ExitCode {
     match words[..] {
         [] | ["help" | "--help" | "-h"] | ["edit", "--help" | "-h"] => println!("{TOOLS}"),
         ["--version" | "-V"] => println!("vtium-tools {}", env!("CARGO_PKG_VERSION")),
-        ["edit", _] => {
-            if let Err(error) = edit(Path::new(&args[1])) {
+        ["edit", _] | ["edit", "--profile", _, _] => {
+            let profile = (words.len() > 2).then(|| words[2]);
+            if let Err(error) = edit(Path::new(&args[args.len() - 1]), profile) {
                 eprintln!("vt edit: {error}");
                 return ExitCode::FAILURE;
             }
@@ -91,9 +97,45 @@ impl Drop for Screen<'_> {
     }
 }
 
-fn edit(path: &Path) -> io::Result<()> {
+/// The person's profiles and colors, and what is wrong with their files, if
+/// anything is.
+fn look(profile: Option<&str>) -> io::Result<(Look, Option<String>)> {
+    let (mut edit, mut theme) = (Vec::new(), Vec::new());
+    let text = conf::load("edit.conf", &mut edit);
+    let mut profiles = Profiles::read(&text, &mut edit);
+    let text = conf::load("theme.conf", &mut theme);
+    let theme_read = Theme::read(&text, &mut theme);
+    if let Some(name) = profile
+        && !profiles.choose(name)
+    {
+        let names = profiles.names();
+        let error = format!("no profile is called {name}. There are {names}");
+        return Err(io::Error::other(error));
+    }
+    let count = edit.len() + theme.len();
+    let named = |file, problem: &Problem| match problem.line {
+        0 => format!("{file}: {}", problem.what),
+        line => format!("{file} line {line}: {}", problem.what),
+    };
+    let first = edit
+        .first()
+        .map(|p| named("edit.conf", p))
+        .or_else(|| theme.first().map(|p| named("theme.conf", p)));
+    let message = first.map(|first| match count - 1 {
+        0 => first,
+        more => format!("{first}, and {more} more"),
+    });
+    let look = Look {
+        profiles,
+        theme: theme_read,
+    };
+    Ok((look, message))
+}
+
+fn edit(path: &Path, profile: Option<&str>) -> io::Result<()> {
     let shown = path.display();
     let source = load(path).map_err(|e| io::Error::other(format!("cannot read {shown}: {e}")))?;
+    let (look, problem) = look(profile)?;
     let flags = OFlags::RDWR | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
     let tty = File::from(
         open("/dev/tty", flags, Mode::empty())
@@ -125,7 +167,10 @@ fn edit(path: &Path) -> io::Result<()> {
         .to_string_lossy()
         .into_owned();
     let folder = path.parent().unwrap_or(Path::new(""));
-    let mut app = App::new(name, source, folder, size(&tty)?, abilities);
+    let mut app = App::new(name, source, folder, size(&tty)?, abilities, look);
+    if let Some(problem) = problem {
+        app.say(&problem);
+    }
     let end = run(&tty, &signals, &mut app);
     let _ = send(&tty, &app.forget());
     end

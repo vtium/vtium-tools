@@ -66,7 +66,10 @@ impl Profiles {
     /// section with a built-in's name changes that profile, and any other
     /// starts from `plain` or from the one its `base` names.
     pub fn read(text: &str, problems: &mut Vec<Problem>) -> Profiles {
-        let mut profiles = Profiles { list: Vec::new(), current: 0 };
+        let mut profiles = Profiles {
+            list: Vec::new(),
+            current: 0,
+        };
         for (name, text) in BUILT_IN {
             let mut profile = Profile::empty(name);
             for section in conf::parse(text, problems) {
@@ -89,7 +92,10 @@ impl Profiles {
                 "profile" if !section.name.is_empty() => profiles.add(&section, problems),
                 kind => {
                     let what = format!("no section is called {kind}");
-                    problems.push(Problem { line: section.line, what });
+                    problems.push(Problem {
+                        line: section.line,
+                        what,
+                    });
                 }
             }
         }
@@ -97,24 +103,36 @@ impl Profiles {
             && !profiles.choose(&entry.value)
         {
             let what = format!("no profile is called {}", entry.value);
-            problems.push(Problem { line: entry.line, what });
+            problems.push(Problem {
+                line: entry.line,
+                what,
+            });
         }
         profiles
     }
 
     fn add(&mut self, section: &conf::Section, problems: &mut Vec<Problem>) {
         let mut entries = section.entries.clone();
-        let base = entries.iter().position(|e| e.key == "base").map(|at| entries.remove(at));
+        let base = entries
+            .iter()
+            .position(|e| e.key == "base")
+            .map(|at| entries.remove(at));
         let find = |name: &str| self.list.iter().position(|p| p.name == name);
         let from = match &base {
             Some(entry) => find(&entry.value).unwrap_or_else(|| {
                 let what = format!("no profile above is called {}", entry.value);
-                problems.push(Problem { line: entry.line, what });
+                problems.push(Problem {
+                    line: entry.line,
+                    what,
+                });
                 0
             }),
             None => find(&section.name).unwrap_or(0),
         };
-        let mut profile = Profile { name: section.name.clone(), ..self.list[from].clone() };
+        let mut profile = Profile {
+            name: section.name.clone(),
+            ..self.list[from].clone()
+        };
         profile.set(&entries, problems);
         match find(&section.name) {
             Some(at) => self.list[at] = profile,
@@ -133,12 +151,19 @@ impl Profiles {
     }
 
     pub fn names(&self) -> String {
-        self.list.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ")
+        self.list
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
 fn unknown(entry: &Entry) -> Problem {
-    Problem { line: entry.line, what: format!("no key is called {}", entry.key) }
+    Problem {
+        line: entry.line,
+        what: format!("no key is called {}", entry.key),
+    }
 }
 
 impl Profile {
@@ -159,16 +184,27 @@ impl Profile {
     fn set(&mut self, entries: &[Entry], problems: &mut Vec<Problem>) {
         for entry in entries {
             let value = entry.value.as_str();
-            let one_of = |off: &str, on: &str| (value == on).then_some(true).or((value == off).then_some(false));
+            let one_of = |off: &str, on: &str| {
+                (value == on)
+                    .then_some(true)
+                    .or((value == off).then_some(false))
+            };
             let done = match entry.key.as_str() {
-                "width" => value.parse().ok().filter(|w| (20..=500).contains(w)).map(|w| self.width = w),
+                "width" => value
+                    .parse()
+                    .ok()
+                    .filter(|w| (20..=500).contains(w))
+                    .map(|w| self.width = w),
                 "align" => one_of("left", "justify").map(|on| self.justify = on),
                 "column" => one_of("left", "center").map(|on| self.center = on),
                 "paragraph" => one_of("space", "indent").map(|on| self.indent = on),
                 "code" => one_of("bar", "box").map(|on| self.code_box = on),
                 "picture" => one_of("left", "center").map(|on| self.center_pictures = on),
                 "bullets" => bullets(value).map(|b| self.bullets = b),
-                key => match key.strip_prefix("heading-").and_then(|n| n.parse::<usize>().ok()) {
+                key => match key
+                    .strip_prefix("heading-")
+                    .and_then(|n| n.parse::<usize>().ok())
+                {
                     Some(level @ 1..=6) => heading(value).map(|h| self.headings[level - 1] = h),
                     _ => {
                         problems.push(unknown(entry));
@@ -178,7 +214,10 @@ impl Profile {
             };
             if done.is_none() {
                 let what = format!("{} cannot be {value}", entry.key);
-                problems.push(Problem { line: entry.line, what });
+                problems.push(Problem {
+                    line: entry.line,
+                    what,
+                });
             }
         }
     }
