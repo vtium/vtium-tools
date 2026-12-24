@@ -446,7 +446,8 @@ impl Layout<'_> {
         }
         row.extend(cells);
         let margin = if self.profile.center {
-            (self.room.cols - self.column()) / 2
+            // Even, because a double-size line starts at an even column.
+            (self.room.cols - self.column()) / 4 * 2
         } else {
             0
         };

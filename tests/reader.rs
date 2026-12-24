@@ -496,3 +496,15 @@ fn a_message_cannot_send_the_terminal_commands() {
     r.app.say("no key is called \x1b[2J");
     assert!(!r.draw().contains("\x1b[2J"));
 }
+
+#[test]
+fn a_large_heading_starts_where_the_text_does() {
+    // 22 of 40 columns would leave 9 on each side, and a double-size line
+    // can only start after an even number.
+    let conf = "profile = mine\n[profile mine]\nbase = notes\nwidth = 22\nheading-1 = tall\n";
+    let r = Reader::profile("# Glass\n\nSand.\n", conf);
+    assert_eq!(
+        (r.row(0), r.row(3)),
+        ("    Glass".into(), "        Sand.".into())
+    );
+}
