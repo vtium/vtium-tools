@@ -1,0 +1,322 @@
+//! What the reader draws, read back from vtium's own terminal engine.
+
+use std::path::Path;
+use vtium_term::{Glyph, LineSize, Terminal};
+use vtium_tools::app::{App, Size};
+use vtium_tools::keys::{self, Key};
+use vtium_tools::terminal::{Abilities, Headings, abilities};
+
+const COLS: usize = 40;
+const ROWS: usize = 8;
+
+struct Reader {
+    app: App,
+    screen: Terminal,
+}
+
+impl Reader {
+    fn new(source: &str, headings: Headings) -> Reader {
+        Reader::with(
+            source,
+            Path::new(""),
+            Abilities {
+                headings,
+                pictures: false,
+            },
+        )
+    }
+
+    fn with(source: &str, folder: &Path, abilities: Abilities) -> Reader {
+        let size = Size {
+            cols: COLS,
+            rows: ROWS,
+            cell: (10, 20),
+        };
+        let app = App::new("a.md".into(), source.into(), folder, size, abilities);
+        let mut reader = Reader {
+            app,
+            screen: Terminal::new(COLS, ROWS, 0),
+        };
+        reader.draw();
+        reader
+    }
+
+    fn draw(&mut self) -> String {
+        let bytes = self.app.frame();
+        assert_eq!(self.screen.input(&bytes), bytes.len());
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn keys(&mut self, typed: &str) {
+        let mut bytes = typed.as_bytes().to_vec();
+        while let Some(key) = keys::take(&mut bytes, true) {
+            assert!(!self.app.key(key), "{typed:?} ended the reader");
+        }
+        self.draw();
+    }
+
+    fn row(&self, y: usize) -> String {
+        let line = self.screen.screen().line(y).unwrap();
+        let text: String = line
+            .cells()
+            .iter()
+            .map(|&cell| match line.glyph(cell) {
+                Glyph::Char(c) => c.to_string(),
+                Glyph::Cluster(s) => s.to_string(),
+                Glyph::Empty => " ".into(),
+            })
+            .collect();
+        text.trim_end().into()
+    }
+
+    fn rows(&self) -> Vec<String> {
+        (0..ROWS - 1).map(|y| self.row(y)).collect()
+    }
+
+    fn size(&self, y: usize) -> LineSize {
+        self.screen.screen().line(y).unwrap().flags().size()
+    }
+}
+
+const PAGE: &str =
+    "# Glass\n\nSand and *heat*.\n\n### Colors\n\n- cobalt\n- gold\n\none\n\ntwo\n\nthree\n";
+
+#[test]
+fn headings_are_double_height_and_double_width_lines() {
+    let r = Reader::new(PAGE, Headings::Dec);
+    assert_eq!(
+        r.rows(),
+        ["Glass", "Glass", "", "Sand and heat.", "", "Colors", ""]
+    );
+    let sizes: Vec<_> = (0..6).map(|y| r.size(y)).collect();
+    use LineSize::*;
+    assert_eq!(
+        sizes,
+        [
+            DoubleHeightTop,
+            DoubleHeightBottom,
+            Single,
+            Single,
+            Single,
+            DoubleWidth
+        ]
+    );
+}
+
+#[test]
+fn a_heading_leaves_the_screen_one_half_at_a_time() {
+    let mut r = Reader::new(PAGE, Headings::Dec);
+    r.keys("j");
+    assert_eq!(
+        (r.row(0).as_str(), r.size(0)),
+        ("Glass", LineSize::DoubleHeightBottom)
+    );
+    r.keys("j");
+    assert_eq!((r.row(0).as_str(), r.size(0)), ("", LineSize::Single));
+    // Down past the end stops at the end, and up shows what was there.
+    r.keys("GGjjjj");
+    assert_eq!(r.row(6), "three");
+    r.keys("gg");
+    assert_eq!(
+        (r.row(0).as_str(), r.size(0)),
+        ("Glass", LineSize::DoubleHeightTop)
+    );
+}
+
+#[test]
+fn a_heading_cut_by_the_edge_is_small_text_with_kittys_method() {
+    let mut r = Reader::new(PAGE, Headings::Kitty);
+    assert!(r.draw().contains("\x1b]66;s=2;Glass\x1b\\"));
+    assert!(!r.draw().contains("\x1b#"));
+    r.keys("j");
+    assert!(!r.draw().contains("\x1b]66"));
+    assert_eq!(r.row(0), "Glass");
+}
+
+#[test]
+fn a_plain_terminal_gets_no_sequence_it_does_not_know() {
+    let mut r = Reader::new(PAGE, Headings::Bold);
+    let drawn = r.draw();
+    assert!(!drawn.contains("\x1b#") && !drawn.contains("\x1b]66") && !drawn.contains("\x1b_G"));
+    assert_eq!(r.rows()[..3], ["Glass", "", "Sand and heat."]);
+}
+
+#[test]
+fn a_file_cannot_send_the_terminal_commands() {
+    let evil = "a\x1b[31mb\u{9b}2Jc\x07 [x](<http://a/\x1b]0;t>) [y](http://b/&#27;]0;u)\n\n`\x1b]52;c;AA`\n";
+    let mut r = Reader::new(evil, Headings::Dec);
+    let drawn = r.draw();
+    for bad in ["\x1b[31m", "\u{9b}", "\x07", "\x1b]0;", "\x1b]52"] {
+        assert!(!drawn.contains(bad), "{bad:?}");
+    }
+    assert!(r.row(0).starts_with("a\u{fffd}[31mb"), "{:?}", r.row(0));
+    // The links themselves are still there, without the commands in them.
+    assert!(
+        drawn.contains("\x1b]8;;http://a/]0;t\x1b\\")
+            && drawn.contains("\x1b]8;;http://b/]0;u\x1b\\")
+    );
+}
+
+#[test]
+fn lists_quotations_code_and_tables_keep_their_shape() {
+    let source =
+        "1. first item that is long enough to wrap around\n2. second\n   - inner\n\n> quoted\n";
+    let r = Reader::new(source, Headings::Dec);
+    assert_eq!(
+        r.rows(),
+        [
+            "1. first item that is long enough to",
+            "   wrap around",
+            "2. second",
+            "   • inner",
+            "",
+            "│ quoted",
+            ""
+        ]
+    );
+    let r = Reader::new(
+        "```sh\nls  -l\n```\n\n| a | bb |\n|--:|---|\n| 1 | x |\n| 22 | y |\n",
+        Headings::Dec,
+    );
+    assert_eq!(
+        r.rows(),
+        [
+            "sh",
+            "▏ ls  -l",
+            "",
+            " a │ bb",
+            "───┼───",
+            " 1 │ x",
+            "22 │ y"
+        ]
+    );
+}
+
+#[test]
+fn search_goes_to_the_match_and_marks_it() {
+    let mut r = Reader::new(PAGE, Headings::Dec);
+    r.keys("/GOLD\r");
+    assert_eq!(r.row(0), "• gold");
+    let line = r.screen.screen().line(0).unwrap();
+    let marked: Vec<bool> = line.cells()[..6]
+        .iter()
+        .map(|&c| line.style(c).attrs.contains(vtium_term::Attrs::INVERSE))
+        .collect();
+    assert_eq!(marked, [false, false, true, true, true, true]);
+    r.keys("/nowhere\r");
+    assert!(r.row(ROWS - 1).contains("Not found"));
+    assert_eq!(r.row(0), "• gold");
+}
+
+#[test]
+fn the_bar_counts_the_files_lines_and_can_be_hidden() {
+    let mut r = Reader::new(PAGE, Headings::Dec);
+    assert_eq!(r.row(ROWS - 1), " a.md   Lines 1 to 6 of 14");
+    r.keys(":bar\r");
+    assert_eq!(r.row(ROWS - 1), "• cobalt");
+    r.keys(":set bar\r:14\r");
+    assert!(
+        r.row(ROWS - 1).contains("to 14 of 14"),
+        "{}",
+        r.row(ROWS - 1)
+    );
+    r.keys(":what\r");
+    assert!(r.row(ROWS - 1).contains("No command is called what"));
+}
+
+#[test]
+fn help_opens_over_the_file_and_closes_to_the_same_place() {
+    let mut r = Reader::new(PAGE, Headings::Dec);
+    r.keys("jj");
+    let before = r.rows();
+    r.keys("?");
+    assert_eq!(r.row(0), "Reading");
+    r.keys("q");
+    assert_eq!(r.rows(), before);
+    assert!(r.app.key(Key::Char('q')));
+}
+
+#[test]
+fn a_new_size_keeps_the_place_in_the_file() {
+    let source = format!("{}\n\nHERE\n\n{}", "word ".repeat(60), "tail ".repeat(200));
+    let mut r = Reader::new(&source, Headings::Dec);
+    r.keys("/here\r");
+    r.app.resize(Size {
+        cols: 20,
+        rows: ROWS,
+        cell: (10, 20),
+    });
+    r.draw();
+    assert_eq!(r.row(0), "HERE");
+}
+
+#[test]
+fn a_picture_leaves_the_screen_a_row_at_a_time() {
+    let folder = std::env::temp_dir().join(format!("vt-edit-test-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    // A PNG header is all the layout reads: 100 by 80 pixels, so 10 by 4 cells.
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend([0, 0, 0, 100, 0, 0, 0, 80]);
+    std::fs::write(folder.join("p.png"), &png).unwrap();
+    let abilities = Abilities {
+        headings: Headings::Dec,
+        pictures: true,
+    };
+    let mut r = Reader::with("![alt](p.png)\n\nend\n\na\n\nb\n\nc\n", &folder, abilities);
+    let first = r.app.frame();
+    std::fs::remove_dir_all(&folder).unwrap();
+    let first = String::from_utf8(first).unwrap();
+    assert!(!first.contains("a=t"), "sent twice");
+    assert!(
+        first.contains("c=10,r=4,x=0,y=0,w=100,h=80\x1b\\"),
+        "{first:?}"
+    );
+    r.app.key(Key::Char('j'));
+    assert!(
+        r.draw().contains("\x1b[1;1H\x1b_Ga=p,q=2,C=1")
+            && r.draw().contains("r=3,x=0,y=20,w=100,h=60")
+    );
+    r.keys("jjj");
+    r.app.key(Key::Char('k'));
+    assert!(r.draw().contains("r=1,x=0,y=60,w=100,h=20"));
+    r.app.key(Key::Char('j'));
+    assert!(r.draw().contains("a=d,d=i"));
+    assert!(!r.draw().contains("\x1b_G"));
+}
+
+#[test]
+fn answers_say_what_the_terminal_can_do() {
+    let vtium =
+        b"\x1b[1;1R\x1b[1;3R\x1bP>|vtium(0.1.0-alpha.18)\x1b\\\x1b_Gi=1;OK\x1b\\\x1b[?62;4c";
+    let kitty = b"\x1b[1;1R\x1b[1;3R\x1bP>|kitty(0.51.1)\x1b\\\x1b_Gi=1;OK\x1b\\\x1b[?62;c";
+    let other = b"\x1b[1;1R\x1b[1;1R\x1b[?6c";
+    assert_eq!(
+        abilities(vtium),
+        Abilities {
+            headings: Headings::Dec,
+            pictures: true
+        }
+    );
+    assert_eq!(
+        abilities(kitty),
+        Abilities {
+            headings: Headings::Kitty,
+            pictures: true
+        }
+    );
+    assert_eq!(abilities(other), Abilities::default());
+}
+
+#[test]
+fn a_key_split_across_reads_waits_for_its_end() {
+    let mut bytes = b"\x1b[".to_vec();
+    assert_eq!(keys::take(&mut bytes, false), None);
+    bytes.push(b'B');
+    assert_eq!(keys::take(&mut bytes, false), Some(Key::Down));
+    let mut esc = b"\x1b".to_vec();
+    assert_eq!(keys::take(&mut esc, false), None);
+    assert_eq!(keys::take(&mut esc, true), Some(Key::Esc));
+    let mut e = "é".as_bytes().to_vec();
+    assert_eq!(keys::take(&mut e, false), Some(Key::Char('é')));
+    assert!(e.is_empty());
+}
