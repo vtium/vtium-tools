@@ -24,11 +24,16 @@ basis:
 agent:
   name: Claude
   model: claude-opus-5-6
+considered:
+  - operator: aaronsb
+    said: "I agree with your leans [the paragraph being edited shows its markdown; editing has the common keys first, and vim's can come later; merge the reader]"
+    via: session chat, 2026-12-24, answering the steering session's table of leans
+    covers: [what editing shows, keys while editing]
 observable:
   - "On vtium, a heading at the edge of the screen shows its top or bottom half alone, and scrolling a row at a time never makes it jump."
   - "A picture at the edge shows the part that is on the screen."
   - "Opening a file, changing one word and saving changes only that word in the file."
-status: proposed
+status: accepted
 date: 2026-12-24
 deciders:
   - aaronsb
