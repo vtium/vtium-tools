@@ -11,6 +11,9 @@ add_files() {
     for f in LICENSE COPYING; do
         cp "$VTIUM_SOURCE/$f" "$1/vtium-$f"
     done
+    # make build writes the crates' notices with this tool of vtium's.
+    mkdir "$1/vtium-notices"
+    cp -r "$VTIUM_SOURCE/tools/vendor/notices" "$VTIUM_SOURCE/tools/vendor/notices-data" "$1/vtium-notices/"
     cat > "$1/README.md" <<README
 # The crates vtium-tools $version builds with
 
@@ -37,6 +40,9 @@ try_build() {
     answers vt vtium-tools
     answers vtium-clipboard vtium-clipboard
     answers vticlip vticlip
+    # The copyright line of a crate that vtium-tools links.
+    grep -q 'Copyright.*Google' "$work/staged/usr/share/licenses/vtium-tools/crate-notices.txt" ||
+        die "the installed notices do not name the copyright holder of pulldown-cmark"
     # Four cells of code page 437: three shades and a solid block.
     printf '\260\261\262\333' > "$work/shades.ans"
     try vt art --print --width 4 "$work/shades.ans" > "$work/shades" || die "vt art --print fails"
