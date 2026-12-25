@@ -95,6 +95,8 @@ make install-art DESTDIR="$DESTDIR" PX437="$PX437" LICENSE_FILE="$LICENSE_FILE"
 
 The font sets also need the console's Unifont layer, and the VGA 9×16 font from the `vtium-fonts` package.
 
+[Releasing](docs/releasing.md) says how a release is made and how to check its files.
+
 ## Use the art reader in your own program
 
 `crates/vtium-art` is the part of `vt art` that reads a file. It is a library with no dependencies: `Picture::parse` plays the file into a grid, and `Picture::row` writes one row as text and colors.
