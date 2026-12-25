@@ -34,8 +34,9 @@ unicode-segmentation = "=1.14.0"
 unicode-width = "=0.2.3"
 base64 = "=0.23.1"
 # The raw mode guard and the writes that give up on a stalled terminal,
-# as vtium's own tools use them.
-vtium-config-terminal = { git = "https://github.com/vtium/vtium", tag = "v0.1.0-alpha.18" }
+# as vtium's own tools use them. make pin moves both of vtium's crates to
+# another commit, and the release's checks read their lines.
+vtium-config-terminal = { git = "https://github.com/vtium/vtium", rev = "ec01454831fd102cf6a5a1e26c492b97e0741974" }
 # Turns a BBS picture into rows of text. It is a crate of its own so that
 # another program can take it without the tools.
 vtium-art = { path = "crates/vtium-art" }
@@ -46,7 +47,7 @@ nix = { version = "=0.31.3", default-features = false, features = ["signal"] }
 [dev-dependencies]
 # vtium's terminal engine. The tests feed it what the tools draw and read
 # the screen back.
-vtium-term = { git = "https://github.com/vtium/vtium", tag = "v0.1.0-alpha.18" }
+vtium-term = { git = "https://github.com/vtium/vtium", rev = "ec01454831fd102cf6a5a1e26c492b97e0741974" }
 # A pty for the tools to run on.
 rustix = { version = "=1.1.6", default-features = false, features = ["pty"] }
 tempfile = "=3.27.0"

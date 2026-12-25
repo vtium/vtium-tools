@@ -1,0 +1,69 @@
+#!/bin/sh
+# What has to hold before vtium-tools is released.
+#
+#   check pin                Cargo.toml pins the commit of a released vtium
+#   check tag TAG COMMIT     the maintainer signed TAG, and it releases COMMIT
+#   check revision           print the commit of vtium that Cargo.toml pins
+#
+# vtium's own tools/release/check, from that commit, checks the files of a
+# release. allowed_signers, beside this script, holds the maintainer's public
+# key, the one that the package repositories check vtium's tags against.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+# A test names another place.
+vtium=${VTIUM_REPOSITORY:-https://github.com/vtium/vtium}
+
+die() {
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then echo "::error::$*"; else echo "check: $*" >&2; fi
+    exit 1
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# The commit of vtium that the Cargo.toml at $1 pins.
+revision() {
+    sed -n 's|.*"https://github.com/vtium/vtium", rev = "\([0-9a-f]*\)".*|\1|p' "$1" | sort -u > "$work/pins"
+    [ "$(wc -l < "$work/pins")" -eq 1 ] || die "Cargo.toml does not pin one commit of vtium"
+    cat "$work/pins"
+}
+
+# The Cargo.toml at $1 pins a commit that a vtium release tag names, and that
+# release is published. Only a published release serves its files.
+pin() {
+    revision "$1" > "$work/revision"
+    revision=$(cat "$work/revision")
+    git ls-remote --tags "$vtium" 'refs/tags/v[0-9]*^{}' > "$work/tags" || die "cannot read vtium's tags"
+    vtium_tag=$(sed -n "s|^$revision	refs/tags/\(.*\)^{}\$|\1|p" "$work/tags" | head -n 1)
+    [ -n "$vtium_tag" ] || die "Cargo.toml pins vtium's commit $revision, which no release tag of vtium names. Pin a release with make pin REVISION=<its commit>."
+    curl -fsSL --retry 3 -o /dev/null "$vtium/releases/download/$vtium_tag/SHA256SUMS" ||
+        die "Cargo.toml pins vtium $vtium_tag, whose release is not published"
+    echo "Cargo.toml pins vtium $vtium_tag, commit $revision."
+}
+
+# Reads the tag and main from origin again, so a tag that moved after the
+# workflow started fails.
+tag() {
+    git fetch --quiet --no-tags origin "+refs/tags/$1:refs/release-check/tag" "+refs/heads/main:refs/release-check/main" ||
+        die "origin has no tag $1"
+    [ "$(git cat-file -t refs/release-check/tag)" = tag ] || die "The tag $1 is not an annotated tag, so nobody signed it"
+    git -c gpg.ssh.allowedSignersFile="$here/allowed_signers" -c gpg.minTrustLevel=fully \
+        verify-tag refs/release-check/tag || die "The maintainer's key did not sign the tag $1"
+    # The signature covers the name inside the tag, and not the ref's name.
+    [ "$(git for-each-ref --format='%(tag)' refs/release-check/tag)" = "$1" ] || die "The tag $1 holds a tag of another name"
+    [ "$(git rev-parse 'refs/release-check/tag^{commit}')" = "$2" ] || die "The tag $1 does not name the commit $2"
+    git merge-base --is-ancestor "$2" refs/release-check/main || die "The commit $2 is not on main"
+    git show "$2:Cargo.toml" > "$work/Cargo.toml"
+    version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$work/Cargo.toml")
+    [ "$1" = "v$version" ] || die "The tag $1 does not match the version $version in Cargo.toml"
+    echo "The maintainer signed $1, which releases commit $2 of main."
+    pin "$work/Cargo.toml"
+}
+
+case $*,$# in
+    pin,1) pin "$here/../../Cargo.toml" ;;
+    tag\ *,3) tag "$2" "$3" ;;
+    revision,1) revision "$here/../../Cargo.toml" ;;
+    *) die "usage: check pin | tag TAG COMMIT | revision" ;;
+esac

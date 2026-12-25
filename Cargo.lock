@@ -157,7 +157,7 @@ version = "0.1.0"
 [[package]]
 name = "vtium-config-terminal"
 version = "0.1.0-alpha.18"
-source = "git+https://github.com/vtium/vtium?tag=v0.1.0-alpha.18#1ec6e0182f6cf5b94689dd395cda25170c464782"
+source = "git+https://github.com/vtium/vtium?rev=ec01454831fd102cf6a5a1e26c492b97e0741974#ec01454831fd102cf6a5a1e26c492b97e0741974"
 dependencies = [
  "nix",
  "rustix",
@@ -166,12 +166,12 @@ dependencies = [
 [[package]]
 name = "vtium-parse"
 version = "0.1.0-alpha.18"
-source = "git+https://github.com/vtium/vtium?tag=v0.1.0-alpha.18#1ec6e0182f6cf5b94689dd395cda25170c464782"
+source = "git+https://github.com/vtium/vtium?rev=ec01454831fd102cf6a5a1e26c492b97e0741974#ec01454831fd102cf6a5a1e26c492b97e0741974"
 
 [[package]]
 name = "vtium-term"
 version = "0.1.0-alpha.18"
-source = "git+https://github.com/vtium/vtium?tag=v0.1.0-alpha.18#1ec6e0182f6cf5b94689dd395cda25170c464782"
+source = "git+https://github.com/vtium/vtium?rev=ec01454831fd102cf6a5a1e26c492b97e0741974#ec01454831fd102cf6a5a1e26c492b97e0741974"
 dependencies = [
  "vtium-parse",
 ]

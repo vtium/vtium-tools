@@ -1,0 +1,57 @@
+# shellcheck shell=sh disable=SC2154 # the script that reads this sets the variables
+# What vtium's tools/vendor/archive packs and tries for vtium-tools. The
+# script's header describes the two functions. make release-files and make
+# release-files-check run it from the pinned vtium, and set VTIUM_SOURCE.
+#
+# vtium is a git dependency here, so vendor/ holds its crates too, from the
+# pinned commit.
+
+add_files() {
+    # No crate of vtium carries these two, and a binary ships with both.
+    for f in LICENSE COPYING; do
+        cp "$VTIUM_SOURCE/$f" "$1/vtium-$f"
+    done
+    cat > "$1/README.md" <<README
+# The crates vtium-tools $version builds with
+
+This archive holds the source of every outside crate that vtium-tools's \`Cargo.lock\` names at commit $commit, vtium's own crates among them, and the \`.cargo/config.toml\` that tells Cargo to read them from \`vendor/\`. Unpack it at the top of vtium-tools's source tree of the same version:
+
+    tar -xf $name -C vtium-tools-$version
+
+\`make build\`, \`make install\` and \`make test\` then need no network.
+
+\`vtium-LICENSE\` and \`vtium-COPYING\` come from the same commit of vtium. Ship both with the program, beside vtium-tools's own \`LICENSE\` and \`NOTICES\`.
+
+\`$manifest\`, beside this archive, lists each crate with its version, its source, its license and its checksum.
+README
+}
+
+try_build() {
+    "$@" make build
+    "$@" make install DESTDIR="$work/staged" PREFIX=/usr
+    mkdir "$work/home"
+    built=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+    # The program acts on the name it was started by, so each link has to
+    # answer as itself. None of these commands opens the terminal.
+    answers vtium-tools vtium-tools
+    answers vt vtium-tools
+    answers vtium-clipboard vtium-clipboard
+    answers vticlip vticlip
+    # Four cells of code page 437: three shades and a solid block.
+    printf '\260\261\262\333' > "$work/shades.ans"
+    try vt art --print --width 4 "$work/shades.ans" > "$work/shades" || die "vt art --print fails"
+    grep -q '░▒▓█' "$work/shades" || die "vt art --print does not draw the picture"
+}
+
+# Runs the installed program under the name $1, in an empty home.
+try() {
+    program=$work/staged/usr/bin/$1
+    shift
+    env -i HOME="$work/home" "$program" "$@"
+}
+
+# The installed program named $1 calls itself $2.
+answers() {
+    said=$(try "$1" --version) || die "$1 --version fails"
+    [ "$said" = "$2 $built" ] || die "$1 --version says '$said'"
+}

@@ -1,0 +1,13 @@
+vtium-tools is under the MIT license in LICENSE.
+
+A vtium-tools binary also holds vtium's crate vtium-config-terminal and crates
+from crates.io. vtium's COPYING, at
+https://github.com/vtium/vtium/blob/main/COPYING, holds vtium's own notices.
+Ship it with a binary. Each release has a file
+vtium-tools-VERSION-dependencies.tsv, which lists the crates with their
+licenses, and a vendor archive, which holds their source and the texts of
+those licenses.
+
+The font sets in packaging/art draw with fonts that come from others.
+packaging/art/NOTICES.txt names them and their license. No binary and no
+release holds the fonts.
