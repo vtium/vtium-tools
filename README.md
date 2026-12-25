@@ -71,18 +71,20 @@ link = default
 
 ## Packaging
 
-The program is `vtium-tools`, and its other names are links to it. It looks at the name it was started by, so a link is all that `vtium-clipboard` and `vticlip` need:
+The program is `vtium-tools`, and its other names are links to it. It looks at the name it was started by, so a link is all that `vtium-clipboard` and `vticlip` need. `make install` makes the links, and installs `LICENSE` and `NOTICES`:
 
 ```sh
-install -Dm755 target/release/vtium-tools "$DESTDIR/usr/bin/vtium-tools"
-for name in vt vtium-clipboard vticlip; do
-    ln -s vtium-tools "$DESTDIR/usr/bin/$name"
-done
+make build
+make install DESTDIR="$DESTDIR" PREFIX=/usr
 ```
 
 A package can leave out `vt`, which another program may use too. vtium's own packages still install `vtium-clipboard` and `vticlip`, so a package with these links conflicts with them.
 
-`packaging/art` holds what `vt art` needs for its fonts on a vtium console. The tool works without them, in the font you have.
+`packaging/art` holds what `vt art` needs for its fonts on a vtium console. The tool works without them, in the font you have. `make install-art` puts the files below in their places. `PX437` names the folder with the three fonts, and `LICENSE_FILE` the text of the font pack's license:
+
+```sh
+make install-art DESTDIR="$DESTDIR" PX437="$PX437" LICENSE_FILE="$LICENSE_FILE"
+```
 
 | Files | Where they go |
 |---|---|

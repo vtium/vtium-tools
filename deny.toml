@@ -1,0 +1,22 @@
+# cargo-deny's configuration. `make deny`, a part of `make check`, checks the license and the source of every crate that Cargo.lock names, with no network. vtium's deny.toml sets the same rule for vtium: no code from a copyleft source, so a crate whose license is not in the allow list fails, and so does a crate from anywhere other than crates.io and the git repository listed here.
+
+[graph]
+# Cargo.lock holds the crates of every feature and every target, so all of them are checked.
+all-features = true
+
+[licenses]
+# Every crate in Cargo.lock is under the MIT license or offers it as a choice, as in "MIT OR Apache-2.0", so the list needs no other. A new license joins it only after someone has read it and found it permissive.
+allow = ["MIT"]
+
+[bans]
+# Cargo.lock pins one version of each crate, and the workspace's crates name each other by path, which cargo-deny counts as a wildcard version. Neither is a defect, so the bans check stops neither.
+multiple-versions = "allow"
+wildcards = "allow"
+
+[sources]
+# Crates come from crates.io, or from a git repository that is listed here and pinned by commit (`rev = "..."`). A branch or a tag can move, so neither pins a git dependency.
+unknown-registry = "deny"
+unknown-git = "deny"
+required-git-spec = "rev"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/vtium/vtium"]
