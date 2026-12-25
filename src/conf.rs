@@ -6,11 +6,11 @@
 //! file still counts. So a file written for a newer tool, or one with a
 //! mistake in it, never keeps a tool from starting.
 
-use std::io::Read;
+use crate::file;
 use std::path::{Path, PathBuf};
 
 /// The largest configuration file that a tool reads.
-const FILE_MAX: u64 = 64 << 10;
+const FILE_MAX: usize = 64 << 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -104,12 +104,8 @@ pub fn read(path: &Path) -> std::io::Result<String> {
     if !std::fs::metadata(path)?.is_file() {
         return wrong("not a regular file");
     }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(FILE_MAX + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > FILE_MAX {
+    let Some(bytes) = file::read(std::fs::File::open(path)?, FILE_MAX)? else {
         return wrong("larger than 64 KiB");
-    }
+    };
     String::from_utf8(bytes).or_else(|_| wrong("not UTF-8 text"))
 }

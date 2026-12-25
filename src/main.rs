@@ -3,8 +3,8 @@
 use nix::sys::signal::{SigSet, Signal};
 use nix::sys::signalfd::SignalFd;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::fs::{Mode, OFlags, open};
 use rustix::termios::tcgetwinsize;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
@@ -15,53 +15,78 @@ use vtium_tools::app::{App, Look, Size};
 use vtium_tools::conf::{self, Problem};
 use vtium_tools::profile::Profiles;
 use vtium_tools::theme::Theme;
-use vtium_tools::{keys, terminal};
-
-const TOOLS: &str = "\
-Usage: vt TOOL [ARGUMENT]...
-
-  vt edit [--profile NAME] FILE
-      read a markdown file, with large headings and pictures. A profile says
-      how the page looks: notes, book, plain, or one from ~/.config/vt/edit.conf.
-      Without one it is notes.
-
-vt works in any terminal, and looks its best in vtium.";
+use vtium_tools::{art, copy, file, keys, terminal, words};
 
 /// The largest file the reader opens.
-const FILE_MAX: u64 = 16 << 20;
+const FILE_MAX: usize = 16 << 20;
 
 fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let words: Vec<_> = args.iter().map(|a| a.to_str().unwrap_or("")).collect();
-    match words[..] {
-        [] | ["help" | "--help" | "-h"] | ["edit", "--help" | "-h"] => println!("{TOOLS}"),
-        ["--version" | "-V"] => println!("vtium-tools {}", env!("CARGO_PKG_VERSION")),
-        ["edit", _] | ["edit", "--profile", _, _] => {
-            let profile = (words.len() > 2).then(|| words[2]);
-            if let Err(error) = edit(Path::new(&args[args.len() - 1]), profile) {
-                eprintln!("vt edit: {}", terminal::clean(&error.to_string()));
-                return ExitCode::FAILURE;
+    let args: Vec<_> = std::env::args_os().collect();
+    let called = args
+        .first()
+        .and_then(|a| Path::new(a).file_name()?.to_str());
+    let args = args.get(1..).unwrap_or_default();
+    if let Some(name) = called.filter(|n| copy::OLD_NAMES.contains(n)) {
+        return copy::run_as(name, args);
+    }
+    let Some((tool, rest)) = args.split_first() else {
+        terminal::print(words::TOOLS);
+        return ExitCode::SUCCESS;
+    };
+    match (tool.to_str().unwrap_or(""), rest) {
+        ("help" | "--help" | "-h", []) => terminal::print(words::TOOLS),
+        ("help", [tool]) => match tool.to_str().unwrap_or("") {
+            "edit" => terminal::print(words::EDIT),
+            "art" => terminal::print(&art::help()),
+            "copy" => terminal::print(&copy::help()),
+            _ => {
+                terminal::complain("vt", &words::no_tool(&tool.to_string_lossy()));
+                return ExitCode::from(2);
             }
+        },
+        ("--version" | "-V", []) => {
+            terminal::print(concat!("vtium-tools ", env!("CARGO_PKG_VERSION"), "\n"));
         }
+        ("edit", rest) => return edit(rest),
+        ("art", rest) => return art::run(rest),
+        ("copy", rest) => return copy::run(rest),
         _ => {
-            eprintln!("{TOOLS}");
+            eprint!("{}", words::TOOLS);
             return ExitCode::from(2);
         }
     }
     ExitCode::SUCCESS
 }
 
+fn edit(args: &[OsString]) -> ExitCode {
+    let words: Vec<_> = args.iter().map(|a| a.to_str().unwrap_or("")).collect();
+    let (path, profile) = match words[..] {
+        ["--help" | "-h"] => {
+            terminal::print(words::EDIT);
+            return ExitCode::SUCCESS;
+        }
+        [_] => (&args[0], None),
+        ["--profile", name, _] => (&args[2], Some(name)),
+        _ => {
+            eprint!("{}", words::EDIT);
+            return ExitCode::from(2);
+        }
+    };
+    match show(Path::new(path), profile) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            terminal::complain("vt edit", &error.to_string());
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn load(path: &Path) -> io::Result<String> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(io::Error::other("not a regular file"));
     }
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(FILE_MAX + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > FILE_MAX {
-        return Err(io::Error::other("larger than 16 MiB"));
-    }
+    let bytes = file::read(File::open(path)?, FILE_MAX)?
+        .ok_or_else(|| io::Error::other("larger than 16 MiB"))?;
     String::from_utf8(bytes).map_err(|_| io::Error::other("not UTF-8 text"))
 }
 
@@ -133,15 +158,13 @@ fn look(profile: Option<&str>) -> io::Result<(Look, Option<String>)> {
     Ok((look, message))
 }
 
-fn edit(path: &Path, profile: Option<&str>) -> io::Result<()> {
+/// Shows the file until the person leaves it.
+fn show(path: &Path, profile: Option<&str>) -> io::Result<()> {
     let shown = path.display();
     let source = load(path).map_err(|e| io::Error::other(format!("cannot read {shown}: {e}")))?;
     let (look, problem) = look(profile)?;
-    let flags = OFlags::RDWR | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
-    let tty = File::from(
-        open("/dev/tty", flags, Mode::empty())
-            .map_err(|_| io::Error::other("there is no terminal to draw on"))?,
-    );
+    let tty = terminal::open("/dev/tty")
+        .map_err(|_| io::Error::other("there is no terminal to draw on"))?;
     let _raw = Raw::new(&tty)?;
     // Raw holds the signals that end a program, so they arrive here and the
     // screen is given back first.
