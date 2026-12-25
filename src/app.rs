@@ -3,7 +3,9 @@
 use crate::keys::Key;
 use crate::layout::{Room, layout};
 use crate::page::{Kind, Page, Style};
-use crate::terminal::{Abilities, Headings};
+use crate::profile::Profiles;
+use crate::terminal::{Abilities, Headings, clean};
+use crate::theme::Theme;
 use base64::Engine;
 use std::fmt::Write as _;
 use std::io::Read;
@@ -25,11 +27,24 @@ pub struct Size {
     pub cell: (u32, u32),
 }
 
+/// How the person likes pages to look.
+#[derive(Default)]
+pub struct Look {
+    pub profiles: Profiles,
+    pub theme: Theme,
+}
+
 struct Document {
     source: String,
     folder: PathBuf,
     page: Page,
     top: usize,
+    /// The byte of the file that the reader is at, and the row that the
+    /// last layout put it on. While `top` is still that row, a new layout
+    /// starts from the same byte, so changing the look back and forth
+    /// never moves the page.
+    place: u32,
+    laid: usize,
     /// For each picture, whether the terminal has it yet.
     sent: Vec<bool>,
 }
@@ -41,6 +56,7 @@ pub struct App {
     name: String,
     size: Size,
     abilities: Abilities,
+    look: Look,
     bar: bool,
     /// The line being typed after `:` or `/`.
     prompt: Option<(char, String)>,
@@ -61,6 +77,7 @@ impl App {
         folder: &Path,
         size: Size,
         abilities: Abilities,
+        look: Look,
     ) -> App {
         let mut app = App {
             document: Document {
@@ -68,15 +85,15 @@ impl App {
                 folder: folder.into(),
                 page: Page::default(),
                 top: 0,
+                place: 0,
+                laid: 0,
                 sent: Vec::new(),
             },
             under: None,
-            name: name
-                .chars()
-                .map(|c| if c.is_control() { '?' } else { c })
-                .collect(),
+            name: clean(&name),
             size,
             abilities,
+            look,
             bar: true,
             prompt: None,
             needle: String::new(),
@@ -87,6 +104,11 @@ impl App {
         };
         app.lay_out();
         app
+    }
+
+    /// Shows `message` on the last row until the next key.
+    pub fn say(&mut self, message: &str) {
+        self.message = clean(message);
     }
 
     /// Lays the document out again for the screen, and keeps the reader's
@@ -101,11 +123,22 @@ impl App {
             pictures: self.abilities.pictures,
         };
         let document = &mut self.document;
-        let place = document.page.rows.get(document.top).map(|r| r.source);
-        document.page = layout(&document.source, &document.folder, room);
+        if document.top != document.laid
+            && let Some(row) = document.page.rows.get(document.top)
+        {
+            document.place = row.source;
+        }
+        document.page = layout(
+            &document.source,
+            &document.folder,
+            room,
+            self.look.profiles.current(),
+            self.look.theme,
+        );
         document.sent = vec![false; document.page.pictures.len()];
-        document.top = place.map_or(0, |source| document.page.row_of(source));
+        document.top = document.page.row_of(document.place);
         self.clamp();
+        self.document.laid = self.document.top;
     }
 
     pub fn resize(&mut self, size: Size) {
@@ -205,6 +238,7 @@ impl App {
             "set bar" => self.bar = true,
             "set nobar" => self.bar = false,
             "noh" | "nohlsearch" => self.needle.clear(),
+            _ if command.split(' ').next() == Some("profile") => self.profile(command[7..].trim()),
             _ => match command.parse() {
                 Ok(line) => self.document.top = self.document.page.row_of_line(line),
                 Err(_) => {
@@ -217,12 +251,34 @@ impl App {
         false
     }
 
+    /// Changes how the page looks. The file has no say in it, and stays as
+    /// it is.
+    fn profile(&mut self, name: &str) {
+        let profiles = &mut self.look.profiles;
+        if name.is_empty() {
+            let now = &profiles.current().name;
+            let text = format!("{now} is on, out of {}", profiles.names());
+            self.say(&text);
+        } else if profiles.choose(name) {
+            self.lay_out();
+        } else {
+            let shown: String = name.chars().take(30).collect();
+            let text = format!(
+                "No profile is called {shown}. There are {}",
+                profiles.names()
+            );
+            self.say(&text);
+        }
+    }
+
     fn help(&mut self) {
         let document = Document {
             source: HELP.into(),
             folder: PathBuf::new(),
             page: Page::default(),
             top: 0,
+            place: 0,
+            laid: 0,
             sent: Vec::new(),
         };
         self.under = Some(std::mem::replace(&mut self.document, document));
@@ -260,6 +316,7 @@ impl App {
         let Document { page, top, .. } = &self.document;
         let (top, count) = (*top, page.rows.len());
         let found = (usize::from(!here)..=count)
+            .filter(|_| count > 0)
             .map(|n| {
                 if forward {
                     (top + n) % count
@@ -305,7 +362,11 @@ impl App {
                 Kind::Tall { top: false } if kitty && y > 0 => continue,
                 _ => false,
             };
-            let _ = write!(out, "\x1b[{};1H", y + 1);
+            // A double-size line counts its columns in double cells.
+            let double = matches!(row.kind, Kind::Tall { .. } | Kind::Wide)
+                && self.abilities.headings == Headings::Dec;
+            let left = if double { row.left / 2 } else { row.left };
+            let _ = write!(out, "\x1b[{};{}H", y + 1, left + 1);
             self.row(&mut out, row, whole);
         }
         let mut out = out.into_bytes();
@@ -343,7 +404,10 @@ impl App {
                 sgr(out, next.0, next.1);
                 now = next;
             }
-            run.push_str(page.str(cell));
+            match page.str(cell) {
+                "" => run.push(' '),
+                text => run.push_str(text),
+            }
         }
         flush(out, &mut run);
         if now.0.link != 0 {
@@ -378,7 +442,8 @@ impl App {
             }
             let line = |row: usize| shape.height as usize * row / usize::from(shape.rows);
             let (from, to) = (line(usize::from(first)), line(usize::from(first) + rows));
-            let left: usize = page.cells(row).iter().map(|c| usize::from(c.width)).sum();
+            let used: usize = page.cells(row).iter().map(|c| usize::from(c.width)).sum();
+            let left = row.left + used;
             out.extend_from_slice(
                 format!(
                     "\x1b[{};{}H\x1b_Ga=p,q=2,C=1,i={id},p=1,c={},r={rows},x=0,y={from},w={},h={}\x1b\\",

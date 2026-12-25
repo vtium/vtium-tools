@@ -1,21 +1,24 @@
 //! Markdown to rows.
 
 use crate::page::{Cell, Kind, Page, Picture, Style};
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use crate::profile::{HeadingSize, Profile};
+use crate::theme::Theme;
+use pulldown_cmark::{
+    Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
+};
 use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-/// The widest a line of prose gets, however wide the screen is.
-const PROSE_MAX: usize = 100;
-/// The narrowest a table's column gets.
+/// The narrowest a table's column gets while the column of text has room.
 const COLUMN_MIN: usize = 4;
+/// The narrowest column of text that headings are large in.
+const LARGE_MIN: usize = 16;
 
-const CODE: u8 = 36;
-const MARK: u8 = 33;
-const HEADING: u8 = 96;
+/// How far a paragraph's first line goes in, where the profile indents.
+const INDENT: usize = 2;
 
 /// What the layout has to know of the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +45,8 @@ struct Prefix {
 struct Layout<'a> {
     page: Page,
     room: Room,
+    profile: &'a Profile,
+    theme: Theme,
     folder: &'a Path,
     prefixes: Vec<Prefix>,
     styles: Vec<Style>,
@@ -50,36 +55,48 @@ struct Layout<'a> {
     lists: Vec<Option<u64>>,
     /// A container just opened, so its first block needs no blank row.
     fresh: bool,
+    /// The last block was a paragraph of text.
+    after_paragraph: bool,
     /// The picture being read: its path, and where its alternative text
     /// starts in `inline`.
     picture: Option<(String, usize)>,
     table: Option<Table>,
     at: usize,
+    /// The columns before the column of text.
+    margin: usize,
 }
 
 #[derive(Default)]
 struct Table {
     align: Vec<Alignment>,
     rows: Vec<Vec<Vec<Cell>>>,
+    /// Where each row begins in the file.
+    starts: Vec<usize>,
 }
 
-pub fn layout(source: &str, folder: &Path, room: Room) -> Page {
+pub fn layout(source: &str, folder: &Path, room: Room, profile: &Profile, theme: Theme) -> Page {
     let mut l = Layout {
         page: Page::new(source),
         room,
+        profile,
+        theme,
         folder,
         prefixes: Vec::new(),
         styles: vec![Style::default()],
         inline: Vec::new(),
         lists: Vec::new(),
         fresh: true,
+        after_paragraph: false,
         picture: None,
         table: None,
         at: 0,
+        margin: 0,
     };
+    l.margin = l.margin_beside(l.column());
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_GFM
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
     let mut skip = None;
     for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
@@ -103,34 +120,26 @@ impl Layout<'_> {
             Event::Text(text) => self.write(&text, self.style(), range.start),
             Event::Code(text) => {
                 let style = Style {
-                    color: CODE,
+                    color: self.theme.code,
                     ..self.style()
                 };
                 // The range holds the backticks too.
                 let fence = (range.len().saturating_sub(text.len())) / 2;
-                self.write(&text, style, range.start + fence);
+                self.write_fixed(&text, style, range.start + fence);
             }
             Event::SoftBreak => self.write(" ", self.style(), range.start),
             Event::HardBreak => self.write("\n", self.style(), range.start),
             Event::Rule => {
+                self.flush();
                 self.gap();
-                let line = "─".repeat(self.width());
-                let cells = self.make(
-                    &line,
-                    Style {
-                        dim: true,
-                        ..Style::default()
-                    },
-                    range.start,
-                );
-                self.emit(Kind::Line, cells);
+                self.line("", range.start);
             }
             Event::TaskListMarker(done) => {
                 let mark = if done { "[x] " } else { "[ ] " };
-                self.write(
+                self.write_fixed(
                     mark,
                     Style {
-                        color: MARK,
+                        color: self.theme.mark,
                         ..self.style()
                     },
                     range.start,
@@ -147,52 +156,72 @@ impl Layout<'_> {
     fn start(&mut self, tag: Tag<'_>) {
         let style = self.style();
         match tag {
-            Tag::Paragraph => self.gap(),
+            Tag::Paragraph => {
+                if self.profile.indent && self.after_paragraph && !self.fresh {
+                    let pad = Page::pad(Style::default(), self.at as u32);
+                    self.inline.extend([pad; INDENT]);
+                } else {
+                    self.gap();
+                }
+            }
             Tag::Heading { level, .. } => {
                 self.flush();
                 self.gap();
                 self.styles.push(Style {
                     bold: true,
-                    underline: level >= HeadingLevel::H4,
-                    color: if level <= HeadingLevel::H3 {
-                        HEADING
-                    } else {
-                        0
-                    },
+                    underline: self.profile.headings[level as usize - 1].underline,
+                    color: self.theme.heading,
                     ..Style::default()
                 });
             }
-            Tag::BlockQuote(_) => {
+            Tag::BlockQuote(kind) => {
+                let callout = kind.map(|k| self.callout(k));
                 self.flush();
                 self.gap();
                 self.prefixes.push(Prefix {
                     first: None,
                     rest: "│ ".into(),
                     style: Style {
-                        color: MARK,
+                        color: callout.map_or(self.theme.mark, |(_, color)| color),
                         ..Style::default()
                     },
                 });
+                if let Some((title, color)) = callout {
+                    let style = Style {
+                        bold: true,
+                        color,
+                        ..Style::default()
+                    };
+                    let mut cells = self.make(title, style, self.at);
+                    cells.truncate(self.width());
+                    self.emit(Kind::Line, cells);
+                }
                 self.fresh = true;
             }
             Tag::CodeBlock(kind) => {
                 self.flush();
                 self.gap();
-                if let CodeBlockKind::Fenced(language) = kind
-                    && !language.is_empty()
-                {
-                    let cells = self.make(
-                        &language,
+                let language = match kind {
+                    CodeBlockKind::Fenced(language) => language,
+                    CodeBlockKind::Indented => "".into(),
+                };
+                let language = language.lines().next().unwrap_or("");
+                if self.profile.code_box {
+                    self.line(language, self.at);
+                } else if !language.is_empty() {
+                    let mut cells = self.make(
+                        language,
                         Style {
                             dim: true,
                             ..Style::default()
                         },
                         self.at,
                     );
+                    cells.truncate(self.width() / 2);
                     self.emit(Kind::Line, cells);
                 }
                 self.styles.push(Style {
-                    color: CODE,
+                    color: self.theme.code,
                     ..Style::default()
                 });
             }
@@ -205,19 +234,20 @@ impl Layout<'_> {
             }
             Tag::Item => {
                 self.flush();
+                let depth = self.lists.len().clamp(1, self.profile.bullets.len());
                 let mark = match self.lists.last_mut() {
                     Some(Some(n)) => {
                         let mark = format!("{n}. ");
                         *n += 1;
                         mark
                     }
-                    _ => "• ".into(),
+                    _ => format!("{} ", self.profile.bullets[depth - 1]),
                 };
                 self.prefixes.push(Prefix {
                     rest: " ".repeat(mark.width()),
                     first: Some(mark),
                     style: Style {
-                        color: MARK,
+                        color: self.theme.mark,
                         ..Style::default()
                     },
                 });
@@ -228,12 +258,13 @@ impl Layout<'_> {
                 self.gap();
                 self.table = Some(Table {
                     align,
-                    rows: Vec::new(),
+                    ..Table::default()
                 });
             }
             Tag::TableHead | Tag::TableRow => {
                 if let Some(table) = &mut self.table {
                     table.rows.push(Vec::new());
+                    table.starts.push(self.at);
                 }
             }
             Tag::Emphasis => self.styles.push(Style {
@@ -256,6 +287,10 @@ impl Layout<'_> {
                 self.styles.push(Style {
                     underline: true,
                     link,
+                    color: match self.theme.link {
+                        0 => style.color,
+                        color => color,
+                    },
                     ..style
                 });
             }
@@ -273,7 +308,11 @@ impl Layout<'_> {
 
     fn end(&mut self, tag: TagEnd) {
         match tag {
-            TagEnd::Paragraph => self.flush(),
+            TagEnd::Paragraph => {
+                let text = !self.inline.is_empty();
+                self.flush();
+                self.after_paragraph = text;
+            }
             TagEnd::Heading(level) => {
                 self.heading(level);
                 self.styles.pop();
@@ -282,6 +321,7 @@ impl Layout<'_> {
                 self.flush();
                 self.prefixes.pop();
                 self.fresh = false;
+                self.after_paragraph = false;
             }
             TagEnd::CodeBlock => {
                 self.code();
@@ -298,6 +338,7 @@ impl Layout<'_> {
                 }
                 self.prefixes.pop();
                 self.fresh = false;
+                self.after_paragraph = false;
             }
             TagEnd::TableCell => {
                 let cell = std::mem::take(&mut self.inline);
@@ -323,6 +364,13 @@ impl Layout<'_> {
 
     fn write(&mut self, text: &str, style: Style, source: usize) {
         let cells = self.make(text, style, source);
+        self.inline.extend(cells);
+    }
+
+    /// Writes text whose blanks keep their width in a justified line.
+    fn write_fixed(&mut self, text: &str, style: Style, source: usize) {
+        let mut cells = self.make(text, style, source);
+        cells.iter_mut().for_each(|c| c.fixed = true);
         self.inline.extend(cells);
     }
 
@@ -353,12 +401,57 @@ impl Layout<'_> {
     /// The columns left for text inside the open containers.
     fn width(&self) -> usize {
         let used: usize = self.prefixes.iter().map(|p| p.rest.width()).sum();
-        self.room.cols.min(PROSE_MAX).saturating_sub(used).max(8)
+        (self.column() - used.min(self.column() / 2)).max(1)
+    }
+
+    /// The columns before text `width` wide, where the profile centers it.
+    /// They are even, because a double-size line starts at an even column.
+    fn margin_beside(&self, width: usize) -> usize {
+        if self.profile.center {
+            self.room.cols.saturating_sub(width) / 4 * 2
+        } else {
+            0
+        }
+    }
+
+    /// The columns the whole text takes.
+    fn column(&self) -> usize {
+        self.room.cols.min(self.profile.width)
+    }
+
+    /// A callout's title and color.
+    fn callout(&self, kind: BlockQuoteKind) -> (&'static str, u8) {
+        let theme = &self.theme;
+        match kind {
+            BlockQuoteKind::Note => ("Note", theme.note),
+            BlockQuoteKind::Tip => ("Tip", theme.tip),
+            BlockQuoteKind::Important => ("Important", theme.important),
+            BlockQuoteKind::Warning => ("Warning", theme.warning),
+            BlockQuoteKind::Caution => ("Caution", theme.caution),
+        }
+    }
+
+    /// A line across the column, with `title` near its start.
+    fn line(&mut self, title: &str, source: usize) {
+        let dim = Style {
+            dim: true,
+            ..Style::default()
+        };
+        let width = self.width();
+        let mut cells = Vec::new();
+        if !title.is_empty() {
+            cells = self.make(&format!("─ {title} "), dim, source);
+            cells.truncate(width / 2);
+        }
+        let used: usize = cells.iter().map(|c| usize::from(c.width)).sum();
+        cells.extend(self.make(&"─".repeat(width.saturating_sub(used)), dim, source));
+        self.emit(Kind::Line, cells);
     }
 
     /// A blank row between two blocks. It belongs to the end of the block
     /// before, so that the next block's place in the file is its own row.
     fn gap(&mut self) {
+        self.after_paragraph = false;
         if !std::mem::take(&mut self.fresh) && !self.page.rows.is_empty() {
             let next = self.at;
             self.at = next.saturating_sub(1);
@@ -368,6 +461,11 @@ impl Layout<'_> {
     }
 
     fn emit(&mut self, kind: Kind, cells: Vec<Cell>) {
+        self.emit_at(kind, 0, cells);
+    }
+
+    /// Adds a row that starts `shift` columns into the column of text.
+    fn emit_at(&mut self, kind: Kind, shift: usize, cells: Vec<Cell>) {
         let source = cells.first().map_or(self.at, |c| c.source as usize);
         let mut row = Vec::with_capacity(cells.len() + 4);
         for i in 0..self.prefixes.len() {
@@ -376,8 +474,14 @@ impl Layout<'_> {
             let style = prefix.style;
             row.extend(self.make(&text, style, source));
         }
+        // Deep in containers the text keeps half of the column, and the
+        // innermost marks stay.
+        let mut used: usize = row.iter().map(|c| usize::from(c.width)).sum();
+        while used > self.column() / 2 {
+            used -= usize::from(row.remove(0).width);
+        }
         row.extend(cells);
-        self.page.push(kind, row, source);
+        self.page.push(kind, self.margin + shift, row, source);
     }
 
     /// Ends the paragraph being read.
@@ -386,13 +490,15 @@ impl Layout<'_> {
             return;
         }
         let cells = std::mem::take(&mut self.inline);
-        for line in self.wrap(&cells, self.width()) {
+        for line in self.wrap(&cells, self.width(), self.profile.justify) {
             self.emit(Kind::Line, line);
         }
         self.fresh = false;
     }
 
-    fn wrap(&self, cells: &[Cell], width: usize) -> Vec<Vec<Cell>> {
+    /// Breaks `cells` into lines. With `justify`, a line that goes on in the
+    /// next one is spread to the whole width.
+    fn wrap(&self, cells: &[Cell], width: usize, justify: bool) -> Vec<Vec<Cell>> {
         let mut lines = Vec::new();
         for part in cells.split(|c| self.page.str(c) == "\n") {
             let mut rest = part;
@@ -417,7 +523,13 @@ impl Layout<'_> {
                     .rposition(space)
                     .filter(|&n| n > 0)
                     .unwrap_or(fits.max(1));
-                lines.push(rest[..cut].to_vec());
+                let end = rest[..cut].iter().rposition(|c| !space(c));
+                let line = &rest[..end.map_or(0, |n| n + 1)];
+                lines.push(if justify {
+                    self.spread(line, width)
+                } else {
+                    line.to_vec()
+                });
                 let blanks = rest[cut..].iter().take_while(|c| space(c)).count();
                 rest = &rest[cut + blanks..];
             }
@@ -425,67 +537,110 @@ impl Layout<'_> {
         lines
     }
 
+    /// Widens the blanks between words until the line is `width` wide. A
+    /// line with so few blanks that they would become holes stays as it is.
+    fn spread(&self, line: &[Cell], width: usize) -> Vec<Cell> {
+        let blank = |c: &Cell| !c.fixed && self.page.str(c) == " ";
+        // Two blanks after a full stop count as one.
+        let mut line = line.to_vec();
+        line.dedup_by(|next, before| blank(next) && blank(before));
+        let used: usize = line.iter().map(|c| usize::from(c.width)).sum();
+        let blanks = line.iter().filter(|c| blank(c)).count();
+        let free = width.saturating_sub(used);
+        if free > blanks * 2 {
+            return line;
+        }
+        let (mut out, mut seen) = (Vec::with_capacity(width), 0);
+        for cell in line {
+            out.push(cell);
+            if blank(&cell) {
+                // Shares that add up to `free`, spread evenly from the middle.
+                let share = |n: usize| (free * n + blanks / 2) / blanks;
+                let more = share(seen + 1) - share(seen);
+                seen += 1;
+                out.extend((0..more).map(|_| Page::pad(cell.style, cell.source)));
+            }
+        }
+        out
+    }
+
     fn heading(&mut self, level: HeadingLevel) {
         let cells = std::mem::take(&mut self.inline);
-        let kind = match level {
-            HeadingLevel::H1 | HeadingLevel::H2 if self.room.tall => Kind::Tall { top: true },
-            HeadingLevel::H3 if self.room.wide => Kind::Wide,
+        let look = self.profile.headings[level as usize - 1];
+        let kind = match look.size {
+            HeadingSize::Tall if self.room.tall => Kind::Tall { top: true },
+            HeadingSize::Wide if self.room.wide => Kind::Wide,
             _ => Kind::Line,
         };
         // A double-size line stretches its prefix too, so a heading inside
         // a list or a quotation stays small.
-        let kind = if self.prefixes.is_empty() {
+        let kind = if self.prefixes.is_empty() && self.column() >= LARGE_MIN {
             kind
         } else {
             Kind::Line
         };
-        let width = if kind == Kind::Line {
-            self.width()
-        } else {
-            self.width().min(self.room.cols / 2)
-        };
+        let scale = if kind == Kind::Line { 1 } else { 2 };
+        let end = cells.last().map_or(self.at, |c| c.source as usize);
         self.page.headings.push(self.page.rows.len());
-        for line in self.wrap(&cells, width) {
-            self.emit(kind, line);
+        for line in self.wrap(&cells, self.width() / scale, false) {
+            let used: usize = line.iter().map(|c| usize::from(c.width)).sum();
+            let free = self.width().saturating_sub(used * scale);
+            let shift = if look.center && self.prefixes.is_empty() {
+                free / 2
+            } else {
+                0
+            };
+            self.emit_at(kind, shift, line);
             if kind == (Kind::Tall { top: true }) {
                 self.page.push_bottom();
             }
+        }
+        if look.rule {
+            self.line("", end);
         }
         self.fresh = false;
     }
 
     fn code(&mut self) {
         let mut cells = std::mem::take(&mut self.inline);
+        let end = cells.last().map_or(self.at, |c| c.source as usize);
         if cells.last().is_some_and(|c| self.page.str(c) == "\n") {
             cells.pop();
         }
-        let width = self.width() - 2;
-        self.prefixes.push(Prefix {
-            first: None,
-            rest: "▏ ".into(),
-            style: Style {
-                dim: true,
-                ..Style::default()
-            },
-        });
-        let lines: Vec<Vec<Cell>> = cells
-            .split(|c| self.page.str(c) == "\n")
-            .map(<[Cell]>::to_vec)
-            .collect();
-        for line in lines {
-            // Code breaks anywhere, and keeps every blank.
-            let (mut row, mut used) = (Vec::new(), 0);
-            for cell in line {
-                if used + usize::from(cell.width) > width {
-                    self.emit(Kind::Line, std::mem::take(&mut row));
-                    used = 0;
-                }
+        let boxed = self.profile.code_box;
+        if !boxed {
+            self.prefixes.push(Prefix {
+                first: None,
+                rest: "▏ ".into(),
+                style: Style {
+                    dim: true,
+                    ..Style::default()
+                },
+            });
+        }
+        let width = self.width();
+        // Code breaks anywhere, and keeps every blank.
+        let (mut row, mut used) = (Vec::new(), 0);
+        for cell in cells {
+            let ends = self.page.str(&cell) == "\n";
+            let next = used + usize::from(cell.width);
+            if ends || (next > width && !row.is_empty()) {
+                self.at = cell.source as usize;
+                self.emit(Kind::Line, std::mem::take(&mut row));
+                used = 0;
+            }
+            if !ends {
                 used += usize::from(cell.width);
                 row.push(cell);
             }
-            self.emit(Kind::Line, row);
         }
-        self.prefixes.pop();
+        self.at = end;
+        self.emit(Kind::Line, row);
+        if boxed {
+            self.line("", end);
+        } else {
+            self.prefixes.pop();
+        }
         self.fresh = false;
     }
 
@@ -531,8 +686,13 @@ impl Layout<'_> {
             cols,
             rows,
         });
+        let shift = if self.profile.center_pictures && self.prefixes.is_empty() {
+            self.width().saturating_sub(cols.into()) / 2
+        } else {
+            0
+        };
         for row in 0..rows {
-            self.emit(Kind::Picture { picture, row }, Vec::new());
+            self.emit_at(Kind::Picture { picture, row }, shift, Vec::new());
         }
         self.fresh = false;
     }
@@ -558,20 +718,28 @@ impl Layout<'_> {
                     .max(1)
             })
             .collect();
-        let room = self.width().saturating_sub(3 * (columns - 1));
-        while widths.iter().sum::<usize>() > room {
-            match widths.iter_mut().max() {
-                Some(w) if *w > COLUMN_MIN => *w -= 1,
-                _ => break,
+        let lines = 3 * (columns - 1);
+        let marks = self.column() - self.width();
+        // First into the column of text, and then onto the screen.
+        for (room, least) in [(self.width(), COLUMN_MIN), (self.room.cols - marks, 1)] {
+            while widths.iter().sum::<usize>() + lines > room {
+                match widths.iter_mut().max() {
+                    Some(w) if *w > least => *w -= 1,
+                    _ => break,
+                }
             }
         }
+        let wide = widths.iter().sum::<usize>() + lines + marks;
+        let margin = self.margin;
+        self.margin = margin.min(self.margin_beside(wide));
         let dim = Style {
             dim: true,
             ..Style::default()
         };
         for (number, row) in table.rows.iter().enumerate() {
+            self.at = table.starts[number];
             let cells: Vec<Vec<Vec<Cell>>> = (0..columns)
-                .map(|i| self.wrap(row.get(i).map_or(&[], Vec::as_slice), widths[i]))
+                .map(|i| self.wrap(row.get(i).map_or(&[], Vec::as_slice), widths[i], false))
                 .collect();
             for line in 0..cells.iter().map(Vec::len).max().unwrap_or(1) {
                 let mut out = Vec::new();
@@ -607,6 +775,7 @@ impl Layout<'_> {
                 self.emit(Kind::Line, cells);
             }
         }
+        self.margin = margin;
         self.fresh = false;
     }
 }

@@ -83,3 +83,11 @@ pub fn abilities(heard: &[u8]) -> Abilities {
         .any(|s| s.split('\x1b').next().is_some_and(|s| s.ends_with(";OK")));
     Abilities { headings, pictures }
 }
+
+/// `text` with a mark for each control character, which the terminal would
+/// take as a command.
+pub fn clean(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect()
+}
