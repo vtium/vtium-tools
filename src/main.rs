@@ -22,7 +22,8 @@ Usage: vt TOOL [ARGUMENT]...
 
   vt edit [--profile NAME] FILE
       read a markdown file, with large headings and pictures. A profile says
-      how the page looks: plain, book, notes, or one from ~/.config/vt/edit.conf.
+      how the page looks: notes, book, plain, or one from ~/.config/vt/edit.conf.
+      Without one it is notes.
 
 vt works in any terminal, and looks its best in vtium.";
 

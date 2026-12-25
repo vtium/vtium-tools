@@ -32,7 +32,11 @@ impl Reader {
     }
 
     fn with(source: &str, folder: &Path, abilities: Abilities) -> Reader {
-        Reader::look(source, folder, abilities, Look::default())
+        let look = Look {
+            profiles: Profiles::read("profile = plain\n", &mut Vec::new()),
+            ..Look::default()
+        };
+        Reader::look(source, folder, abilities, look)
     }
 
     /// A page in the profile that `conf` describes, on a vtium console.
@@ -695,4 +699,15 @@ fn a_configuration_file_is_read_whole_or_not_at_all() {
     std::fs::write(&path, b"a = \xff\n").unwrap();
     let error = conf::read(&path).unwrap_err().to_string();
     assert_eq!(error, "not UTF-8 text");
+}
+
+#[test]
+fn notes_is_the_look_until_the_person_picks_another() {
+    let mut problems = Vec::new();
+    assert_eq!(Profiles::read("", &mut problems).current().name, "notes");
+    assert_eq!(problems, []);
+    // A name that no profile has leaves the look as it was.
+    let profiles = Profiles::read("profile = lamp\n", &mut problems);
+    assert_eq!(profiles.current().name, "notes");
+    assert_eq!(problems.len(), 1);
 }

@@ -16,11 +16,16 @@ basis:
 agent:
   name: Claude
   model: claude-opus-5-6
+considered:
+  - operator: aaronsb
+    said: "I agree with your leans [pages open in notes; merge the profiles after trying them] … vt edit is great!"
+    via: session chat, 2026-12-24, after the maintainer tried vt edit on the test laptop
+    covers: [the default]
 observable:
   - "Changing the profile never changes the file."
   - "A search finds a phrase whose words justifying moved apart."
   - "A wrong line in edit.conf is named on the bar, and the other lines still count."
-status: proposed
+status: accepted
 date: 2026-12-24
 deciders:
   - aaronsb
@@ -38,7 +43,7 @@ related:
 - **One-way?** Mostly no. The names of the settings become hard to change once people have written their own files.
 - **Probes:**
   - *Confident (who picks):* the person picks the profile, and a file never does. A page someone else wrote then opens the way you read.
-  - *Not confident (the default):* `plain` is what opens first, with the text at the left edge. Would `notes`, with a column in the middle, be the better first look on a wide screen?
+  - *Not confident (the default):* should a page open in `notes`, with a column in the middle, or in `plain`, with the text at the left edge? A wide screen makes long lines hard to read.
 - **Inversion:** Between one fixed look and a style sheet for each document. The settings are the ones that change how a page reads, and each has a handful of values.
 
 ## Context
@@ -68,7 +73,7 @@ A section named after a built-in profile changes that one. Any other starts from
 
 ### D3: the person picks
 
-`profile = NAME` in `edit.conf` sets the first look, `vt edit --profile NAME` sets it for one run, and `:profile NAME` changes it while reading. Nothing in a markdown file picks a profile.
+A page opens in `notes` until the person picks another. `profile = NAME` in `edit.conf` sets the first look, `vt edit --profile NAME` sets it for one run, and `:profile NAME` changes it while reading. Nothing in a markdown file picks a profile.
 
 ### D4: a profile changes only what is shown
 

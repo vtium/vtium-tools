@@ -55,6 +55,9 @@ const BUILT_IN: [(&str, &str); 3] = [
     ("notes", include_str!("profiles/notes.conf")),
 ];
 
+/// The profile a page has until the person picks another.
+const FIRST: &str = "notes";
+
 impl Default for Profiles {
     fn default() -> Profiles {
         Profiles::read("", &mut Vec::new())
@@ -77,6 +80,7 @@ impl Profiles {
             }
             profiles.list.push(profile);
         }
+        profiles.choose(FIRST);
         let mut chosen = None;
         for section in conf::parse(text, problems) {
             match section.kind.as_str() {

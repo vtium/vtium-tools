@@ -6,7 +6,7 @@ The first tool, `vt edit`, is being built. It opens a markdown file as a reader 
 
 ## How a page looks
 
-`vt edit --profile book FILE` sets a page like a printed one, with a justified column in the middle of the screen. `notes` leaves room for lists and callouts, and `plain` is the page from the left edge. `:profile NAME` changes it while you read.
+`vt edit --profile book FILE` sets a page like a printed one, with a justified column in the middle of the screen. `notes`, the look you start with, leaves room for lists and callouts, and `plain` is the page from the left edge. `:profile NAME` changes it while you read.
 
 `~/.config/vt/edit.conf` picks your own and holds the profiles you make:
 
