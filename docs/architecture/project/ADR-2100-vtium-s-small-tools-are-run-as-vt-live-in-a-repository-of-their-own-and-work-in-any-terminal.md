@@ -28,10 +28,14 @@ basis:
 agent:
   name: Claude
   model: claude-opus-5-6
+considered:
+  - operator: aaronsb
+    said: "I agree with your leans [merge the reader, whose pull request holds this record]"
+    via: session chat, 2026-12-24, answering the steering session's table of leans
 observable:
   - "Typing vt lists the tools, each with one line that says what it does."
   - "A tool runs in another terminal and draws nothing that terminal does not understand."
-status: proposed
+status: accepted
 date: 2026-12-24
 deciders:
   - aaronsb
