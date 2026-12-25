@@ -1,0 +1,6 @@
+Px437 IBM EGA 8x8, Px437 IBM EGA 8x14 and Px437 IBM VGA 8x16
+
+These unmodified typefaces come from the Ultimate Oldschool PC Font Pack
+2.2 by VileR, https://int10h.org/oldschool-pc-fonts/. Their license is
+Creative Commons Attribution-ShareAlike 4.0 International.
+https://creativecommons.org/licenses/by-sa/4.0/

@@ -1,0 +1,18 @@
+# Draw line work, shades and blocks with the same dots as the letters.
+# Px437 IBM EGA 8x14 comes from VileR's Ultimate Oldschool PC Font Pack
+# (https://int10h.org/oldschool-pc-fonts/) under CC-BY-SA-4.0.
+# GNU Unifont supplies missing characters.
+#
+# References:
+# - ADR-1010 D5: use the PC font at its own cell size.
+
+name=ansi-ibm-ega-8x14
+cell=8x14
+glyph-source=font
+license=CC-BY-SA-4.0 AND OFL-1.1
+
+source=font:Px437 IBM EGA 8x14
+version=2.2
+url=https://int10h.org/oldschool-pc-fonts/fontlist/
+
+layer=unifont
