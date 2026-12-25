@@ -1,16 +1,30 @@
-[package]
-name = "vtium-tools"
-description = "Small terminal tools, run as vt"
+[workspace]
+members = ["crates/vtium-art"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
 repository = "https://github.com/vtium/vtium-tools"
 authors = ["Aaron Bockelie"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[package]
+name = "vtium-tools"
+description = "Small terminal tools, run as vt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
 publish = false
 
-[lints.rust]
-unsafe_code = "forbid"
+[lints]
+workspace = true
 
 [dependencies]
 # Reads CommonMark and GitHub's tables, and says which bytes of the file
@@ -22,14 +36,24 @@ base64 = "=0.23.1"
 # The raw mode guard and the writes that give up on a stalled terminal,
 # as vtium's own tools use them.
 vtium-config-terminal = { git = "https://github.com/vtium/vtium", tag = "v0.1.0-alpha.18" }
+# Turns a BBS picture into rows of text. It is a crate of its own so that
+# another program can take it without the tools.
+vtium-art = { path = "crates/vtium-art" }
 # The versions vtium-config-terminal pins.
-rustix = { version = "=1.1.6", default-features = false, features = ["std", "termios", "event", "fs"] }
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "termios", "event", "fs", "process"] }
 nix = { version = "=0.31.3", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
-# vtium's terminal engine. The tests feed it what the reader draws and read
+# vtium's terminal engine. The tests feed it what the tools draw and read
 # the screen back.
 vtium-term = { git = "https://github.com/vtium/vtium", tag = "v0.1.0-alpha.18" }
+# A pty for the tools to run on.
+rustix = { version = "=1.1.6", default-features = false, features = ["pty"] }
+tempfile = "=3.27.0"
+
+[[example]]
+name = "ansi-tour"
+test = true
 
 [profile.release]
 lto = true
