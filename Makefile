@@ -40,16 +40,27 @@ pin: ## Build with another vtium: REVISION=<the full hash of a commit>
 # The program and the links that are its other names. src/main.rs looks at the
 # name it was started by.
 PREFIX ?= /usr/local
+# The copyright notices of the crates that the program links, whose licenses
+# ask that they go with each copy. vtium's tools/vendor/notices writes them,
+# and its docstring says what the file holds. A package build has no checkout
+# of vtium, so the vendor archive carries the tool. cargo fetch gets the
+# crates that a build alone leaves out, and downloads nothing in a package
+# build, which has them all.
+NOTICES_TOOL = $(or $(wildcard vendor/vtium-notices/notices),$(VTIUM_SOURCE)/tools/vendor/notices)
+CRATE_NOTICES = $(CARGO_DIR)/release/crate-notices.txt
 .PHONY: build install install-art
-build: ## Build vtium-tools for release
+build: ## Build vtium-tools for release, with the notices of its crates (needs python3)
 	cargo build --locked --release -p vtium-tools
+	cargo fetch --quiet --locked --target "$$(rustc --print host-tuple)"
+	$(NOTICES_TOOL) write . $(CRATE_NOTICES) vtium-tools
 
 install: ## Install the built vtium-tools under PREFIX, within DESTDIR
+	@[ -s '$(CRATE_NOTICES)' ] || { echo "make install: no $(CRATE_NOTICES), the notices of the crates that vtium-tools links. make build writes it" >&2; exit 1; }
 	install -Dm755 $(CARGO_DIR)/release/vtium-tools $(DESTDIR)$(PREFIX)/bin/vtium-tools
 	ln -sfn vtium-tools $(DESTDIR)$(PREFIX)/bin/vt
 	ln -sfn vtium-tools $(DESTDIR)$(PREFIX)/bin/vtium-clipboard
 	ln -sfn vtium-tools $(DESTDIR)$(PREFIX)/bin/vticlip
-	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/licenses/vtium-tools LICENSE NOTICES
+	install -Dm644 -t $(DESTDIR)$(PREFIX)/share/licenses/vtium-tools LICENSE NOTICES $(CRATE_NOTICES)
 
 # What vt art needs for its fonts on a vtium console, which is optional
 # (README.md, Packaging). vtium-ansi.conf names the fonts by their paths under
