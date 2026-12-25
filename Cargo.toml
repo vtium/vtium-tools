@@ -1,0 +1,36 @@
+[package]
+name = "vtium-tools"
+description = "Small terminal tools, run as vt"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/vtium/vtium-tools"
+authors = ["Aaron Bockelie"]
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+# Reads CommonMark and GitHub's tables, and says which bytes of the file
+# each piece came from.
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+unicode-segmentation = "=1.14.0"
+unicode-width = "=0.2.3"
+base64 = "=0.23.1"
+# The raw mode guard and the writes that give up on a stalled terminal,
+# as vtium's own tools use them.
+vtium-config-terminal = { git = "https://github.com/vtium/vtium", tag = "v0.1.0-alpha.18" }
+# The versions vtium-config-terminal pins.
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "termios", "event", "fs"] }
+nix = { version = "=0.31.3", default-features = false, features = ["signal"] }
+
+[dev-dependencies]
+# vtium's terminal engine. The tests feed it what the reader draws and read
+# the screen back.
+vtium-term = { git = "https://github.com/vtium/vtium", tag = "v0.1.0-alpha.18" }
+
+[profile.release]
+lto = true
+codegen-units = 1
